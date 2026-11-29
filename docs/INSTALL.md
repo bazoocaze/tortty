@@ -29,6 +29,11 @@ curl -fsSL https://raw.githubusercontent.com/bazoocaze/tortty/main/install.sh | 
 curl -fsSL …/install.sh | bash -s -- --prefix /usr/local   # flags after -s --
 ```
 
+The pipe form needs `curl`, and that is the one failure it cannot report: with no
+`curl` the pipeline hands `bash` an empty script, which exits 0 and installs
+nothing. Measured in a bare `ubuntu:24.04` container (2026-11-29): `curl: command
+not found` on stderr, exit code 0, no `~/.local/bin` created.
+
 `TORTTY_REPO` (default `bazoocaze/tortty`) is the repository both forms ask.
 
 What it does, in order:
