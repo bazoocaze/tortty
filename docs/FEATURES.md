@@ -554,7 +554,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   keyboard, wheel and clipboard, with the two limits below
   ([`PORTABILITY.md`](PORTABILITY.md)). **limit:** on Wayland the window position
   is the compositor's, so `x`/`y` are neither requested nor remembered, and the
-  clipboard rides `XWayland` ([`LIMITATIONS.md`](LIMITATIONS.md)).
+  clipboard rides `XWayland` — where there is none, there is none
+  ([`LIMITATIONS.md`](LIMITATIONS.md)).
 - Windows 10/11 opens a window, draws and runs ConPTY, measured on 2026-11-22 in
   the Windows 10 21H2 guest (`M-X`). **limit:** the port is minimal — no debug
   socket, no last words on close, no child cwd for the title, no macOS build

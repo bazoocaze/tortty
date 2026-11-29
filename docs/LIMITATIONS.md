@@ -48,16 +48,33 @@ Accepted or unresolved limitations. Planned work lives in `BACKLOG.md`
 
 ## Platform
 
-- **On Wayland the clipboard rides `XWayland`.** `arboard` speaks X11 here —
-  `wayland-data-control` is not one of its default features and the crate is built
-  with `default-features = false` — so copy and paste reach the system through the
-  X server, and mutter bridges that to the Wayland clipboard. Measured on
-  2026-11-29 in the GNOME guest: a `Ctrl+Shift+C` came back from `wl-paste`, and
-  `wl-copy` went in with `Ctrl+Shift+V`. A copy that does not land is no longer
-  silent: a chord that asked for it gets a box, and a drag or a program's
-  `OSC 52` gets one line in the log (`clip`) the first time. Enabling
-  `wlr-data-control` would not change GNOME (mutter does not implement the
-  protocol); it would change sway and the other wlroots compositors.
+- **Without `XWayland` there is no clipboard on Wayland.** `arboard` speaks X11
+  here — `wayland-data-control` is not one of its default features and the crate
+  is built with `default-features = false` — so copy and paste reach the system
+  through the X server, and mutter bridges that to the Wayland clipboard. With
+  `DISPLAY` gone the board does not open at all: measured on 2026-11-29 in the
+  GNOME guest with `DISPLAY` unset, every copy failed and every paste came back
+  empty. With `XWayland` present the same measurement goes the other way: a
+  `Ctrl+Shift+C` came back from `wl-paste`, and `wl-copy` went in with
+  `Ctrl+Shift+V`.
+- **Why it is `XWayland`'s and not ours: the protocol that would work needs
+  something `winit` does not hand out.** The registry of the same guest, measured
+  the same day, advertises `wl_data_device_manager` and
+  `zwp_primary_selection_device_manager_v1` — so PRIMARY does exist on GNOME
+  Wayland — and neither `zwlr_data_control_manager_v1` nor `ext-data-control`.
+  For a client that owns a window the path is `wl_data_device`, which needs the
+  input serial on the window's **own** connection; `winit` 0.30 exposes neither
+  the connection, the seat nor the serial (there is no `platform/wayland.rs`, and
+  no event carries an input serial). A helper process does not escape it either:
+  `wl-copy` hung with no focus (exit 124). What would end the limit, neither of
+  them free: `wayland-data-control` — six crates, and it covers the wlroots
+  compositors (sway, hyprland, river, wayfire, labwc), not GNOME, which refuses
+  that protocol precisely because it reads the clipboard without focus; or
+  `smithay-clipboard` fed by a `winit` that hands out the connection, which is
+  upstream work.
+- **A copy that does not land says so.** A chord that asked for it gets a box;
+  a drag's PRIMARY or a program's `OSC 52` gets one line in the log (`clip`), the
+  first time only.
 - **On Windows the port is minimal: the window, the GPU and ConPTY, nothing else.**
   Measured on 2026-11-22 in the Windows 10 21H2 guest: `--selftest` 33/33, the
   grid drawing the `cmd.exe` prompt through ConPTY, WARP (`Dx12 Microsoft Basic
