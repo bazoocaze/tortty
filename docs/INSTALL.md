@@ -50,9 +50,12 @@ What it does, in order:
 
 `sudo` only comes in when the prefix is not writable (e.g. `--prefix /usr/local`).
 
-The menu entry carries `StartupWMClass=tortty` — winit sets `WM_CLASS` to the
-binary name (`"tortty", "tortty"`), so the environment's window grouper associates
-the shortcut with the right window.
+The menu entry carries `StartupWMClass=tortty`, and the seam names the window
+`tortty` in both dialects — the X11 `WM_CLASS` and the Wayland `app_id`, set
+explicitly instead of inherited from the executable — so the environment's window
+grouper associates the shortcut with the right window even when the binary is
+named something else (measured with a renamed binary: `WM_CLASS(STRING) =
+"tortty", "tortty"`).
 
 And it carries `StartupNotify=false`, because the app does not answer the
 startup notification contract (`DESKTOP_STARTUP_ID` → `_NET_STARTUP_INFO`): with

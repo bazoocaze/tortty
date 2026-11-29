@@ -154,8 +154,11 @@ severity. None of them is architectural.
    `~/.config`; Windows `%APPDATA%`, macOS `~/Library/Application Support`),
    `state_dir` (`$XDG_STATE_HOME` or `~/.local/state`; Windows `%LOCALAPPDATA%`),
    `dump_path`, `home`.
-6. **Clipboard and IME**: when they come in, they are platform-specific
-   (`arboard`/`winit::Ime`); `winit` already exposes IME on all targets.
+6. **Clipboard and IME**: the clipboard is in and it is the seam's
+   (`has_primary`, `primary_get`/`primary_set`, `arboard` under them); on Wayland
+   it rides `XWayland`, which is a limit of its own
+   ([`LIMITATIONS.md`](LIMITATIONS.md)). IME is still to come — `winit::Ime`
+   exists on all targets.
 7. **Bracketed paste / terminal modes**: nothing to do, it is the parser's.
 8. **Wayland**: the client does not choose the window position (it never will).
    Geometry persistence on Wayland stores size and maximized, not `x`/`y`.
