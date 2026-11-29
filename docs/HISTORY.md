@@ -2,6 +2,13 @@
 
 Concise history of past activities. A maximum of 5 lines per activity.
 
+## 2026-11-29 — Wayland, exercised at last (`M-AB`), and the window gets its id
+
+- A GNOME/mutter guest (Ubuntu 26.04, virgl) was driven over SSH — a bridge in the guest deriving the session's environment once, screenshots through the desktop portal, keys and pointer through `ydotool` — and the four things the item asked for were measured: decorations are the compositor's Adwaita bar with the live title; focus arrives both ways (`CSI I`/`CSI O` with `?1004h`); the position is the compositor's, never requested and never remembered; and the clipboard works, through `XWayland`, which is now a line in `LIMITATIONS.md`.
+- Keyboard and wheel arrive too, and the app presents on the GL backend (`Gl virgl`), so that row of the portability table stopped being a promise as well. `M-AB` left the queue.
+- One bug came out of it: the `app_id` was never set on Wayland. `winit` writes that name only when the platform name is present, and the seam was calling the X11 extension alone, so the window had no id — the key `tortty.desktop` is matched by on Wayland, the counterpart of the `WM_CLASS` the seam already set. It now names the window in both dialects. The dock on this GNOME matched the entry anyway, so the id is the contract, not what the icon hung on.
+- The owner's other report was the icon: without the `.desktop` entry and the `tortty.svg` the dock falls back to a generic gear — which is exactly what a binary run from outside the installer gets. Reproduced with three instances, and the installer's pair is what settles it.
+
 ## 2026-11-27 — a unit of finger travel pays 3 lines everywhere (`B86`)
 
 - The owner's swipe measured tortty at ~60 lines against the family's 150-250 (mate ~200, kitty ~250, java/python ~150). The code explained the outlier: the touchpad arrives as fractions of a unit, and the 3× factor only ever paid for the exact detent — a fraction passed 1:1 (the python sibling pays `scroll_view(3 * n)` for the same fractions; the java one lands at 3 because AWT delivers discrete detents).

@@ -375,13 +375,21 @@ pub fn window_accepts_position() -> bool {
         && std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
-/// `WM_CLASS`, which the `.desktop` `StartupWMClass` matches to group the window
-/// in the dock (K19). Explicit, not inherited from the executable name: a renamed
-/// binary (`tortty-rs`) cannot change it.
+/// The window's name as the desktop reads it, in both dialects: `WM_CLASS` on
+/// X11 and the `app_id` on Wayland, which is the `.desktop` file id the shell
+/// matches to group the window in the dock (K19) and to find its icon. Without
+/// the Wayland half the compositor has no id to match and falls back to a
+/// generic icon (measured 2026-11-29, GNOME 49/mutter). Explicit in both, not
+/// inherited from the executable name: a renamed binary (`tortty-rs`) cannot
+/// change it.
 #[must_use]
 pub fn name_window(attrs: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
-    use winit::platform::x11::WindowAttributesExtX11 as _;
-    attrs.with_name("tortty", "tortty")
+    // Both extensions spell the setter `with_name`, so the call is qualified:
+    // one trait in scope would silently win and the other dialect would keep
+    // the default.
+    let attrs =
+        winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, "tortty", "tortty");
+    winit::platform::x11::WindowAttributesExtX11::with_name(attrs, "tortty", "tortty")
 }
 
 /// The window id on X11 (0 on Wayland): whoever is going to capture pixels asks

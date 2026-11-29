@@ -309,6 +309,11 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   the window title mirrors the active tab. **limit:** an app that sets a title
   without pushing it (`CSI 22/23 t`) keeps the tab on it after leaving
   ([`EXTERNALS.md`](EXTERNALS.md)).
+- Window name: `tortty` in both dialects — `WM_CLASS` on X11 and the `app_id` on
+  Wayland — set explicitly, so a renamed binary still groups in the dock under
+  the menu entry and finds its icon. **limit:** the icon itself is the
+  installer's pair (`tortty.svg` + the `.desktop`); a binary run from anywhere
+  else has neither and the dock falls back to a generic gear.
 - Chrome: the buttons of the bar and the sidebar own their colours — the label
   of an inactive one is a fixed ink (`#7f7f7f`, no longer the palette's slot 8,
   which a theme or `bold_as_bright` moves), its body is the bar's `color0`
@@ -542,8 +547,12 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
 
 ## Platform and distribution
 
-- Linux X11 with Vulkan or GL, plus the CPU adapter fallback.
-  **limit:** Wayland compiles and is not exercised (`M-AB`).
+- Linux X11 with Vulkan or GL, plus the CPU adapter fallback, and Linux Wayland
+  — exercised on 2026-11-29 in a GNOME/mutter guest: window, decorations, focus,
+  keyboard, wheel and clipboard, with the two limits below
+  ([`PORTABILITY.md`](PORTABILITY.md)). **limit:** on Wayland the window position
+  is the compositor's, so `x`/`y` are neither requested nor remembered, and the
+  clipboard rides `XWayland` ([`LIMITATIONS.md`](LIMITATIONS.md)).
 - Windows 10/11 opens a window, draws and runs ConPTY, measured on 2026-11-22 in
   the Windows 10 21H2 guest (`M-X`). **limit:** the port is minimal — no debug
   socket, no last words on close, no child cwd for the title, no macOS build

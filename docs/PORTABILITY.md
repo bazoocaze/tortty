@@ -34,8 +34,8 @@ that is what the CI matrix below does for free).
 | target | render | pty | tested? |
 |---|---|---|---|
 | Linux X11 + Vulkan (RADV) | ● | ● | **yes**, it is the development environment |
-| Linux Wayland | should work (`winit` native) | ● | **no** — still needs exercising |
-| Linux + GL (`WGPU_BACKEND=gl`) | should work | ● | **no** — valve for an old GPU |
+| Linux Wayland | ● (`Gl virgl`, GNOME/mutter) | ● | **yes**, measured 2026-11-29 (below) |
+| Linux + GL (`WGPU_BACKEND=gl`) | ● | ● | **yes** — it is what the Wayland guest presented with (2026-11-29) |
 | Linux + llvmpipe (software) | should work, slow | ● | **no** — next portability test |
 | Windows 10/11 | D3D12 (WARP when no driver) | ConPTY | **minimal**, measured 2026-11-22 (below) |
 | macOS Apple Silicon | Metal | POSIX pty | **no** — needs a macOS runner |
@@ -59,6 +59,41 @@ the `compile_error!` naming `M-X`/`M-Y`. Note what the 4 macOS errors were — t
 are the reason the implementation is named `linux` and not `unix`: `libc::ucred`
 and `SO_PEERCRED` do not exist there, and `winit::platform::x11` is not compiled
 either. **macOS is not a free ride for being a unix.**
+
+## Wayland: what was measured
+
+Measured on 2026-11-29 in an Ubuntu 26.04 guest (GNOME 49 over mutter,
+`wayland-0`), driven over SSH: the guest's bridge for the session's environment,
+screenshots through the desktop portal, keys and pointer through `ydotool`, and
+the app's own `state` verb for every fact that does not need a pixel.
+
+- It opens and draws: `Gl virgl (AMD Radeon Graphics (radeonsi, renoir, ACO, DRM
+  3.64))`, the prompt on the grid, `seq 1 200` filling the scrollback (165 lines)
+  with the scrollbar drawn. The GL backend is exercised by this as well, not only
+  Vulkan.
+- Decorations are the compositor's: mutter draws the Adwaita title bar, and the app
+  has no client-side decoration path at all — it never asks for one. The bar
+  carries the live title, which follows the active tab as on X11.
+- Focus arrives both ways: with `?1004h` on, the child received `CSI I` and
+  `CSI O` on the grid as the window took and lost focus.
+- The position is the compositor's: `window_accepts_position()` answers false, so
+  no position is requested, a remembered `x`/`y` is ignored, and `window.json` is
+  written **without** them — size and `max` are the geometry that survives.
+- Keyboard and wheel both arrive. The wheel's *count* per synthetic batch is not
+  the X11 one (mutter coalesces a batch into a single axis event), which is a fact
+  about the probe, not about a hand on a touchpad.
+- The clipboard is the exception, and it has its own line in
+  [`LIMITATIONS.md`](LIMITATIONS.md): `arboard` speaks X11 here, so copy and paste
+  ride `XWayland` and mutter's bridge to the Wayland clipboard.
+- The `app_id` was never set: `winit` writes the Wayland name only when
+  `platform_specific.name` is present, and the seam was calling the X11 extension
+  alone. The seam now names the window in both dialects. Measured caveat: on this
+  GNOME the dock grouped the windows and found `tortty.desktop` even without the
+  id (two instances, one icon and two dots), so the id is the **contract** —
+  `StartupWMClass` is the X11 key and has no Wayland meaning — not what the icon
+  hung on. What the icon hung on is the installer's pair: without
+  `tortty.desktop` and `tortty.svg` the dock draws a generic gear (reproduced
+  with three instances).
 
 ## Windows: what was measured, and what it refuses
 

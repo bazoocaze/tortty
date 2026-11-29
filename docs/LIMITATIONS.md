@@ -48,6 +48,16 @@ Accepted or unresolved limitations. Planned work lives in `BACKLOG.md`
 
 ## Platform
 
+- **On Wayland the clipboard rides `XWayland`.** `arboard` speaks X11 here —
+  `wayland-data-control` is not one of its default features and the crate is built
+  with `default-features = false` — so copy and paste reach the system through the
+  X server, and mutter bridges that to the Wayland clipboard. Measured on
+  2026-11-29 in the GNOME guest: a `Ctrl+Shift+C` came back from `wl-paste`, and
+  `wl-copy` went in with `Ctrl+Shift+V`. The consequence is the honest one: a
+  session without `DISPLAY` (no `XWayland`) has no clipboard at all, and it fails
+  in silence — `Clip::board()` answers `None` and `Clip::set` drops the error.
+  Enabling `wlr-data-control` would not change GNOME (mutter does not implement
+  the protocol); it would change sway and the other wlroots compositors.
 - **On Windows the port is minimal: the window, the GPU and ConPTY, nothing else.**
   Measured on 2026-11-22 in the Windows 10 21H2 guest: `--selftest` 33/33, the
   grid drawing the `cmd.exe` prompt through ConPTY, WARP (`Dx12 Microsoft Basic
