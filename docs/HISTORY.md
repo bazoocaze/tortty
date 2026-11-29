@@ -15,6 +15,7 @@ Concise history of past activities. A maximum of 5 lines per activity.
 - Keyboard and wheel arrive too, and the app presents on the GL backend (`Gl virgl`), so that row of the portability table stopped being a promise as well. `M-AB` left the queue.
 - One bug came out of it: the `app_id` was never set on Wayland. `winit` writes that name only when the platform name is present, and the seam was calling the X11 extension alone, so the window had no id — the key `tortty.desktop` is matched by on Wayland, the counterpart of the `WM_CLASS` the seam already set. It now names the window in both dialects. The dock on this GNOME matched the entry anyway, so the id is the contract, not what the icon hung on.
 - The owner's other report was the icon: without the `.desktop` entry and the `tortty.svg` the dock falls back to a generic gear — which is exactly what a binary run from outside the installer gets. Reproduced with three instances, and the installer's pair is what settles it.
+- The installer itself was exercised the same day, in the guest that has no `cargo`: `--from-release` (checksum verified), `--check`, `--uninstall` and back. With the **released** binary — no `app_id` — the dock already showed the tortty icon, so the bullet above went from inferred to measured end to end.
 
 ## 2026-11-27 — a unit of finger travel pays 3 lines everywhere (`B86`)
 

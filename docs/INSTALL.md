@@ -93,6 +93,16 @@ the WM gives fewer pixels, tortty adjusts the window until it matches
 (`docs/DEBUG.md`). The child is born after that adjustment, so `stty size` shows
 the real size.
 
+Measured on 2026-11-29 in the GNOME/Wayland guest (Ubuntu 26.04), which has no
+`cargo` at all: `--from-release` downloaded the `v1.0.125` x86_64 package, the
+checksum matched, and `--check` answered `version: tortty 1.0.125`, `size: 14M`,
+`libs: 5 entries, missing: 0`, with the menu entry and the icon in place (it warns
+that `~/.local/bin` is not on the `PATH`, which it was not). `--uninstall` removed
+the three files and `--check` then said `not installed` (exit 1); a second
+`--from-release` put it back. With the window open the dock showed the tortty icon
+and not the generic gear — and that was the **released** binary, the one without
+the `app_id` the seam sets today.
+
 ## Publish
 
 `--from-release` expects, in the GitHub Releases of tag `v<version>`:
