@@ -41,18 +41,19 @@ Linux X11 is the currently tested environment.
 
 ### Installation
 
-The easiest way to install TorTTY is using the installation script:
+The easiest way to install TorTTY is the one-liner — no clone, no toolchain, just the latest release:
 
 ```bash
-./install.sh --from-release
+curl -fsSL https://raw.githubusercontent.com/bazoocaze/tortty/main/install.sh | bash
 ```
 
-Alternatively, build and install directly from source:
+If you would rather read the script before it runs (it is a shell script, and a short one), clone it and use the same:
 
 ```bash
 git clone https://github.com/bazoocaze/tortty.git
 cd tortty
-./install.sh
+./install.sh --from-release   # downloads the release instead of building
+./install.sh                  # or builds from this tree
 ```
 
 The installer places the executable in `~/.local/bin` and creates a desktop menu entry.
