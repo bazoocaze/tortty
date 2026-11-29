@@ -126,7 +126,9 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   sidebar's free row and the window's margin act on nothing.
 - Clipboard: PRIMARY on release, CLIPBOARD with `copy_on_select`,
   Ctrl+Shift+C/V, button 2 pastes PRIMARY, bracketed paste, `OSC 52` from the
-  child (`c` sets CLIPBOARD, `p` PRIMARY — the `ssh` copy). **limit:** PRIMARY
+  child (`c` sets CLIPBOARD, `p` PRIMARY — the `ssh` copy). A copy that does not
+  land says so — a box when a chord asked for it, one line in the log when a
+  drag or a program did. **limit:** PRIMARY
   dies with the app — it owns the selection; CLIPBOARD survives. A remote can
   write but never read: the `?` query is refused, and so are non-text payloads
   and bodies cut at the OSC cap.

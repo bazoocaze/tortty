@@ -2,6 +2,13 @@
 
 Concise history of past activities. A maximum of 5 lines per activity.
 
+## 2026-11-29 — a copy that does not land says so, and says it once
+
+- A session without `DISPLAY` has no clipboard (`arboard` speaks X11), and until now the failure was invisible: the chord looked like it worked and the owner found out at the paste, somewhere else, with the text gone.
+- Who asked decides how loud it is. A key press gets the box (`Copy`, `Copy output`, `Paste`) — a chord that silently does nothing is the worse failure. A drag's PRIMARY or a program's `OSC 52` gets one line in the log (`clip`), the first time only: that fact does not change between two drags, and a box for a gesture nobody aimed at the clipboard is worse than the silence it replaces. `Clip` answers `Wrote::{Yes, FailedFirst, FailedAgain}`, so the "is this news" rule is pure and tested apart from the board.
+- A paste with an empty clipboard is not an error and stays quiet; an absent one now speaks, which needed the two cases separated (`Clip::available`).
+- Proven in the Wayland guest with `DISPLAY` unset: `Ctrl+Shift+V` raised `Paste — no clipboard in this session: it speaks X11, and there is no `DISPLAY``, copy-mode's `y` raised `Copy`, and two `OSC 52` from the child left exactly one `clip` line.
+
 ## 2026-11-29 — Wayland, exercised at last (`M-AB`), and the window gets its id
 
 - A GNOME/mutter guest (Ubuntu 26.04, virgl) was driven over SSH — a bridge in the guest deriving the session's environment once, screenshots through the desktop portal, keys and pointer through `ydotool` — and the four things the item asked for were measured: decorations are the compositor's Adwaita bar with the live title; focus arrives both ways (`CSI I`/`CSI O` with `?1004h`); the position is the compositor's, never requested and never remembered; and the clipboard works, through `XWayland`, which is now a line in `LIMITATIONS.md`.

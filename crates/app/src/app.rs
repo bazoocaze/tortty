@@ -17,7 +17,7 @@ use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{UserAttentionType, Window, WindowId};
 
 use crate::cli::Options;
-use crate::clip::Clip;
+use crate::clip::{Clip, Wrote};
 use crate::debugsock::{self, DebugServer};
 use crate::glyph::Fonts;
 use crate::keys;
@@ -150,6 +150,12 @@ impl Toast {
 /// because that is the owner saying they have read it.
 const TOAST_OK: Duration = Duration::from_secs(3);
 const TOAST_LONG: Duration = Duration::from_secs(10);
+
+/// Why a copy can fail at all: `arboard` speaks X11, so a session with no
+/// `DISPLAY` — no `XWayland` to bridge it — has no clipboard, and no code here
+/// can invent one. The owner hears it from the box when a key asked for the
+/// copy, and from the log when nobody did.
+const CLIP_GONE: &str = "no clipboard in this session: it speaks X11, and there is no `DISPLAY`";
 
 /// Text of the configuration notice (K13): what went wrong, and — on a reload —
 /// the fact the owner asks first: the running configuration did **not** change.
@@ -2424,10 +2430,11 @@ impl App {
                     // the CLIPBOARD it is convenience, but stepping on it on
                     // every drag gets in the way more than it helps.
                     if let Some(txt) = self.selection_text() {
-                        self.clip.set_primary(&txt);
+                        let mut wrote = self.clip.set_primary(&txt);
                         if self.opts.cfg.copy_on_select {
-                            self.clip.set(&txt);
+                            wrote = self.clip.set(&txt);
                         }
+                        Self::clip_unasked(wrote);
                     }
                 } else {
                     self.tabs[self.active].sel = None;
@@ -2633,16 +2640,21 @@ impl App {
         if txt.is_empty() {
             return;
         }
-        self.clip.set(&txt);
-        self.clip.set_primary(&txt);
+        self.copy_asked(&txt, "Copy");
     }
 
     /// Ctrl+Shift+V: pastes from the CLIPBOARD.
     fn paste(&mut self) {
-        if let Some(txt) = self.clip.text() {
-            self.blink_reset();
-            self.tabs[self.active].view_off = 0;
-            self.write_paste(&txt);
+        match self.clip.text() {
+            Some(txt) => {
+                self.blink_reset();
+                self.tabs[self.active].view_off = 0;
+                self.write_paste(&txt);
+            },
+            // an empty clipboard is not an error; a missing one is, and it is
+            // the case where the chord looks like it worked
+            None if !self.clip.available() => self.toast("Paste", CLIP_GONE, Severity::Warn),
+            None => {},
         }
     }
 
@@ -2655,8 +2667,14 @@ impl App {
     fn set_clipboard(&mut self, op: tortty_core::term::ClipboardOp) {
         use tortty_core::term::ClipboardOp::{Clipboard, Primary};
         match op {
-            Clipboard(text) => self.clip.set(&text),
-            Primary(text) => self.clip.set_primary(&text),
+            Clipboard(text) => {
+                let wrote = self.clip.set(&text);
+                Self::clip_unasked(wrote);
+            },
+            Primary(text) => {
+                let wrote = self.clip.set_primary(&text);
+                Self::clip_unasked(wrote);
+            },
         }
     }
 
@@ -3056,6 +3074,35 @@ impl App {
     /// reason to wake up mid blink period when the cursor is steady.
     fn has_text_piscando(&self) -> bool {
         self.blink_text
+    }
+
+    /// Both selections at once — CLIPBOARD for the app that reads it, PRIMARY for
+    /// the middle button — answering with the CLIPBOARD's verdict, which is the
+    /// one the owner pastes from.
+    fn copy_both(&mut self, txt: &str) -> Wrote {
+        let wrote = self.clip.set(txt);
+        self.clip.set_primary(txt);
+        wrote
+    }
+
+    /// The copy a key press asked for. When it does not land, the box says it: a
+    /// chord that silently does nothing is the worse failure, because the owner
+    /// finds out at the paste, somewhere else, with the text gone.
+    fn copy_asked(&mut self, txt: &str, what: &str) {
+        if self.copy_both(txt) != Wrote::Yes {
+            self.toast(what, CLIP_GONE, Severity::Warn);
+        }
+    }
+
+    /// The copy nobody asked for — the PRIMARY on a selection release, a
+    /// program's `OSC 52`. A line in the log, and only the first one: the fact it
+    /// reports does not change between two drags, and a box on screen for a
+    /// gesture the owner did not aim at the clipboard would be worse than the
+    /// silence it replaces.
+    fn clip_unasked(wrote: Wrote) {
+        if wrote == Wrote::FailedFirst {
+            log::line(log::Level::Warn, "clip", CLIP_GONE);
+        }
     }
 
     /// Shows a notice on screen: a title, an optional detail and a shade. An
@@ -4727,8 +4774,7 @@ impl App {
         if txt.is_empty() {
             return;
         }
-        self.clip.set(&txt);
-        self.clip.set_primary(&txt);
+        self.copy_asked(&txt, "Copy output");
     }
 
     /// `B79`: the last command's output alone, frozen in a viewer tab — the
@@ -4858,8 +4904,7 @@ impl App {
             .and_then(|span| t.term.span_text(&span));
         if let Some(txt) = span {
             if !txt.is_empty() {
-                self.clip.set(&txt);
-                self.clip.set_primary(&txt);
+                self.copy_asked(&txt, "Copy");
             }
         }
         self.copy_exit();

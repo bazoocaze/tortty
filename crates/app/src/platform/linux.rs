@@ -504,12 +504,13 @@ pub fn primary_get(board: &mut arboard::Clipboard) -> Option<String> {
 
 /// Writes the PRIMARY selection. Not `wait()`ing: the app stays the selection
 /// owner until the next one, which is what a terminal does.
-pub fn primary_set(board: &mut arboard::Clipboard, text: &str) {
+pub fn primary_set(board: &mut arboard::Clipboard, text: &str) -> bool {
     use arboard::{LinuxClipboardKind, SetExtLinux};
-    let _ = board
+    board
         .set()
         .clipboard(LinuxClipboardKind::Primary)
-        .text(text.to_string());
+        .text(text.to_string())
+        .is_ok()
 }
 
 /// A path quoted for the shell the child runs, which is what a dropped file

@@ -313,8 +313,9 @@ pub fn primary_get(board: &mut arboard::Clipboard) -> Option<String> {
 }
 
 /// Never called, for the same reason.
-pub fn primary_set(board: &mut arboard::Clipboard, text: &str) {
+pub fn primary_set(board: &mut arboard::Clipboard, text: &str) -> bool {
     let _ = (board, text);
+    false
 }
 
 /// A path quoted for the shell the child runs, which is `cmd.exe` by default.
