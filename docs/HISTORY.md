@@ -2,6 +2,13 @@
 
 Concise history of past activities. A maximum of 5 lines per activity.
 
+## 2026-11-29 — the icon is the calico cat, and gdk-pixbuf only looks at 256 bytes
+
+- The shipped icon carried a cat emoji as a bitmap; the owner's own illustration replaced it, cropped to the head and flush with the window frame on top, bottom and right, so the crop hides in the frame. Window, prompt and frame stay vector; the cat is a bitmap embedded at 134x152 px, which is 1:1 on a 256 px icon — the largest a desktop draws.
+- The first version was **invisible**: `gdk-pixbuf` decides a file is an SVG by sniffing the first 256 bytes, and a four-line comment in front of `<svg` pushed the tag to byte 380 — `<svg` at 240 loads, at 260 answers `Unrecognized image file format`, with no other symptom. The file now starts with `<svg`, and a check refuses anything in front of it.
+- The source is kept as `assets/tortty-face.png` (300x340, alpha); the SVG embeds it resized. A 512 px embed was measured at 171 KB against 55 KB for the 256 one, and the two are indistinguishable at every size the desktop uses.
+- Verified through the real path instead of a renderer of my own: `Gtk.IconTheme.load_icon("tortty", s)` for 16...256 px returns the installed file and a pixbuf of the asked size, after `gtk-update-icon-cache`.
+
 ## 2026-11-29 — a copy that does not land says so, and says it once
 
 - A session without `DISPLAY` has no clipboard (`arboard` speaks X11), and until now the failure was invisible: the chord looked like it worked and the owner found out at the paste, somewhere else, with the text gone.

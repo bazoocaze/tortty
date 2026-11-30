@@ -1,11 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64" width="64" height="64">
   <!-- tortty icon: window, prompt and calico cat.
-       The cat is a bitmap, embedded at 134x152 px: 1:1 on a 256 px icon — the
-       largest a desktop draws — and soft on anything above that. The window, the
-       prompt and the frame are vector and never soften. The cat is flush with the
-       frame on top, bottom and right, so the crop hides in the frame.
-       Nothing goes before <svg: gdk-pixbuf decides the format by sniffing the first
-       256 bytes, and a header comment made the installed icon stop loading. -->
+       The cat is assets/tortty-face.png (300x340, alpha), embedded here at
+       134x152 px: 1:1 on a 256 px icon — the largest a desktop draws — and soft
+       on anything above that. The window, the prompt and the frame are vector
+       and never soften. The cat is flush with the frame on top, bottom and
+       right, so the crop hides in the frame.
+       Nothing goes before <svg: gdk-pixbuf decides the format by sniffing the
+       first 256 bytes, and a header comment made the installed icon stop
+       loading. -->
   <rect x="2" y="6" width="60" height="52" rx="7" fill="#1b1d23" stroke="#3a3f4b" stroke-width="2"/>
   <rect x="2" y="6" width="60" height="11" rx="7" fill="#262a33"/>
   <rect x="2" y="14" width="60" height="3" fill="#262a33"/>
