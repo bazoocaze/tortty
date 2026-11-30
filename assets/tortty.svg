@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- tortty icon: terminal window with prompt and block cursor -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<!-- tortty icon variant: terminal window with prompt + cat emoji image (🐈) inside, centered -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64" width="64" height="64">
   <rect x="2" y="6" width="60" height="52" rx="7" fill="#1b1d23" stroke="#3a3f4b" stroke-width="2"/>
   <rect x="2" y="6" width="60" height="11" rx="7" fill="#262a33"/>
   <rect x="2" y="14" width="60" height="3" fill="#262a33"/>
@@ -9,6 +9,6 @@
   <circle cx="26" cy="11.5" r="2.2" fill="#5ec46a"/>
   <path d="M11 27 l6.5 5.5 -6.5 5.5" fill="none" stroke="#6fd08a" stroke-width="3"
         stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="22" y="33.5" width="20" height="3.6" rx="1.8" fill="#c9d1d9" opacity="0.85"/>
+  <image x="28" y="18" width="24" height="28" href="data:image/png;base64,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"/>
   <rect x="11" y="45" width="10" height="3.2" rx="1.6" fill="#c9d1d9" opacity="0.4"/>
 </svg>
