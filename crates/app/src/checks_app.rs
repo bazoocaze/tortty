@@ -482,6 +482,16 @@ fn desktop_shortcut() -> Result<(), String> {
     if !ICON.contains("<svg") || !ICON.contains("viewBox") {
         return Err("assets/tortty.svg is not a valid SVG".into());
     }
+    // The file has to *start* with `<svg`. gdk-pixbuf decides the format by sniffing
+    // the first 256 bytes, and anything in front of the tag — the `<?xml` declaration,
+    // a header comment — eats that window. Measured 2026-11-29 on librsvg 2.58: with a
+    // four-line comment in front, the theme answers `Unrecognized image file format`
+    // and the installed icon is simply absent, with no other symptom.
+    if !ICON.starts_with("<svg") {
+        return Err(
+            "assets/tortty.svg does not start with `<svg`; nothing may come before it".into(),
+        );
+    }
     Ok(())
 }
 
