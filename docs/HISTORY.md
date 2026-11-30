@@ -2,6 +2,13 @@
 
 Concise history of past activities. A maximum of 5 lines per activity.
 
+## 2026-11-29 — the 133 clock is the `C`, not the `B`
+
+- The `shell_notify_secs` floor was measured from `133;B` (prompt end) with `133;C` only as a fallback, so the time the user spent typing counted as the command's: a prompt that sat 20 s before a 1 s `ls` notified as 21 s, and the more you think, the worse the lie.
+- The clock is now the `C` and nothing else, with no fallback: `B` ends the prompt, `C` says the command is running. A `D` with no `C` before it has no duration — and no duration means silence, which is the honest answer.
+- Measured live: with a prompt left idle for 6 s and then a `sleep 3`, the notification says `exit 0 · 3.0 s`; the old clock would have said ~9.0 s. Two tests hold it: `the_clock_is_the_c_and_not_the_b` and `a_b_without_a_c_starts_no_clock` — both fail on the old branch (1 notification against 0).
+- The same round gave the owner's `~/.zshrc` the snippet (backed up first): the four marks in the order a shell sends them, and `ctrl+shift+up/down` walking prompts in a real window (view_off 0 → 2 → 4 → 6) while a plain `sh` with no marks does not move.
+
 ## 2026-11-29 — the window list draws the cat, because the icon travels in the binary
 
 - The taskbar showed a generic window glyph even with `tortty.svg` and the `.desktop` installed: the MATE window list draws `_NET_WM_ICON`, a property of the window, and tortty published none — measured next to a `virt-manager` that had the property and its icon.

@@ -449,7 +449,9 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   is a shell that is not waiting for it, and a named `id` gets no bar.
 - Prompt marks (`OSC 133`): the shell says where the prompt starts, where the
   command starts, where the output starts and how the command ended (with the
-  status); the marks live on absolute lines, so scrolling and output do not move
+  status); the wait a `D` reports is measured from its `C` to its `D`, so the
+  time the prompt sat waiting for a key is never counted as the command's; the
+  marks live on absolute lines, so scrolling and output do not move
   them, and `Ctrl+Shift+Up/Down` puts the previous/next prompt on the first row
   (at the ends the key does nothing). The list is capped at 512 marks per tab and
   a mark whose line fell out of the scrollback is dropped. The output **is** a

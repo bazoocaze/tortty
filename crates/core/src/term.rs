@@ -343,9 +343,10 @@ pub struct Term {
     /// is (as `cell_size`: the caller passes what only it knows). Tests write
     /// it by hand. It only drives the `133;D` duration (`B74`).
     pub now_ms: u64,
-    /// When the running command started (`133;B`, `133;C` as the fallback when
-    /// the shell skips `B`), in `now_ms`. `None` = no command known: a `D`
-    /// without a start still reports a failure, but with no duration.
+    /// When the running command started (`133;C`), in `now_ms`. `None` = no
+    /// command known: `133;B` only ends the prompt, so it starts no clock, and
+    /// a `D` without a `C` has no duration — without a duration there is no
+    /// news, and silence is the honest answer.
     pub cmd_start_ms: Option<u64>,
     /// The `133;D` rule (`B74`), synced from the config by the app before every
     /// `feed`: a command that ran this long notifies, whatever the status was.
@@ -2321,10 +2322,9 @@ impl Term {
             self.sync_progress();
             self.trace.push(crate::trace::Event::Prompt);
         }
-        if kind == MarkKind::CommandStart {
-            self.cmd_start_ms = Some(self.now_ms);
-        } else if kind == MarkKind::OutputStart && self.cmd_start_ms.is_none() {
-            // shells that skip `B` still open with `C`: the wait started there
+        if kind == MarkKind::OutputStart {
+            // the clock is the `C` and nothing else: `B` ends the prompt, and
+            // what the user spends typing there is not the command's time
             self.cmd_start_ms = Some(self.now_ms);
         } else if kind == MarkKind::CommandEnd {
             self.command_done(status);
@@ -4332,14 +4332,44 @@ mod dcs_query_tests {
 mod done_tests {
     use super::*;
 
-    /// A command from `B` to `D` with the clock in the test's hand.
+    /// A command from `C` to `D` with the clock in the test's hand, in the
+    /// order a shell sends it: the prompt (`A`), the end of the prompt (`B`),
+    /// the command running (`C`).
     fn run(secs: u64, status: i32) -> Term {
         let mut t = Term::new(20, 4);
         t.now_ms = 0;
-        t.feed(b"\x1b]133;B\x07sleep\r\n");
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07sleep\r\n\x1b]133;C\x07");
         t.now_ms = secs * 1000;
         t.feed(format!("\x1b]133;D;{status}\x07").as_bytes());
         t
+    }
+
+    #[test]
+    fn the_clock_is_the_c_and_not_the_b() {
+        // a prompt that sat 20 s before the command ran is not the command's
+        // time: `B` ends the prompt, `C` starts the wait
+        let mut t = Term::new(20, 4);
+        t.now_ms = 0;
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        t.now_ms = 20_000;
+        t.feed(b"\x1b]133;C\x07");
+        t.now_ms = 22_000;
+        t.feed(b"\x1b]133;D;0\x07");
+        assert_eq!(
+            t.notifs, 0,
+            "2 s of command is not news, whatever the prompt took"
+        );
+    }
+
+    #[test]
+    fn a_b_without_a_c_starts_no_clock() {
+        // no `C`, no duration — and no duration means silence, not a guess
+        let mut t = Term::new(20, 4);
+        t.now_ms = 0;
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        t.now_ms = 600_000;
+        t.feed(b"\x1b]133;D;0\x07");
+        assert_eq!(t.notifs, 0);
     }
 
     #[test]
@@ -4391,7 +4421,7 @@ mod done_tests {
         let mut t = Term::new(20, 4);
         t.shell_notify_secs = 0;
         t.now_ms = 0;
-        t.feed(b"\x1b]133;B\x07sleep 600\r\n");
+        t.feed(b"\x1b]133;B\x07sleep 600\r\n\x1b]133;C\x07");
         t.now_ms = 600_000;
         t.feed(b"\x1b]133;D;0\x07");
         assert_eq!(t.notifs, 0);

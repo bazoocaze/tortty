@@ -85,7 +85,7 @@ the two settings are independent.
 | `OSC 52 ; c ; base64` | the child sets the clipboard (`c` = CLIPBOARD, `p` = PRIMARY); the **query** form is refused, and so is a payload cut at the parser's cap |
 | `OSC 104 [; i …]` | palette slots back to the palette in force — the config's, not a built-in table (all, or only the slots named) |
 | `OSC 110` / `111` / `112` | foreground / background / cursor colour back to the default |
-| `OSC 133 ; A` / `B` / `C` / `D` (with the exit status on `D`) | prompt marks: prompt start, command start, output start, command end with the exit status. They feed the prompt navigation (Ctrl+Shift+Up/Down) and the status lifetimes below. `D` also raises the notification when the command ran long (`shell_notify_secs`, default 10 s, `none`/`off`/`0` disables it) — `exit 0 · 32.0 s`, red when it failed |
+| `OSC 133 ; A` / `B` / `C` / `D` (with the exit status on `D`) | prompt marks: prompt start, command start, output start, command end with the exit status. They feed the prompt navigation (Ctrl+Shift+Up/Down) and the status lifetimes below. `D` also raises the notification when the command ran long (`shell_notify_secs`, default 10 s, `none`/`off`/`0` disables it) — `exit 0 · 32.0 s`, red when it failed. The duration is the `C` → `D` span: a `D` with no `C` before it has no duration, and so no news |
 | `OSC 777 ; notify ; title ; body` | urxvt notification: the same road as `OSC 9` |
 | `OSC 1337 ; File=… :base64` | iTerm2 inline image: `inline=1` is required (`inline=0` asks the terminal to write a file, and that is refused with a toast), `width`/`height` in cells — PNG, or the TIFF `chafa -f iterm` sends |
 | `OSC 99 ; metadata ; payload` | kitty's identified notification — see [OSC 99](#osc-99) |
