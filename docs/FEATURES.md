@@ -320,7 +320,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   theme are never consulted there, so a binary run from anywhere still shows the
   cat. Wayland answers `NoIcon` and takes the `.desktop` instead. **limit:** the
   dock and the menu still need the installer's pair (`tortty.svg` + the
-  `.desktop`); without them that side falls back to a generic gear.
+  `.desktop`); without them that side falls back to a generic gear. One size
+  only, so a HiDPI bar scales it (`B87`).
 - Chrome: the buttons of the bar and the sidebar own their colours — the label
   of an inactive one is a fixed ink (`#7f7f7f`, no longer the palette's slot 8,
   which a theme or `bold_as_bright` moves), its body is the bar's `color0`
