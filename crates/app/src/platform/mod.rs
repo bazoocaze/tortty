@@ -56,3 +56,50 @@ pub use x11::install as install_error_guard;
 compile_error!(
     "tortty has no `platform` implementation for this target: Linux and Windows have one (Windows minimal, measured on 2026-11-22), macOS is M-Y in docs/BACKLOG.md (analysis in docs/PORTABILITY.md)"
 );
+
+/// The window icon, from the same drawing the installer puts in the theme.
+///
+/// The two are **not** the same fact, and that is why this exists: the menu, the
+/// dock and Wayland take the icon from `tortty.desktop` plus the theme, while the
+/// X11 window list reads `_NET_WM_ICON` — a property of the window itself. Without
+/// it the taskbar draws the generic window glyph even with the icon installed
+/// (measured 2026-11-29 on MATE, next to a `virt-manager` that had the property and
+/// its icon). `winit` writes `_NET_WM_ICON` on X11 and `WM_SETICON` on Windows; on
+/// Wayland it answers `NoIcon`, where the `.desktop` is what matters anyway.
+#[must_use]
+pub fn window_icon(attrs: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    match icon() {
+        Some(icon) => attrs.with_window_icon(Some(icon)),
+        None => attrs,
+    }
+}
+
+/// 64x64 RGBA, rasterized once from `assets/tortty.svg` with librsvg
+/// (`GdkPixbuf.new_from_file_at_size`) and committed beside it: the icon has to
+/// exist before the window opens, and no desktop agrees on how to read an SVG
+/// out of a window property.
+fn icon() -> Option<winit::window::Icon> {
+    let (width, height, rgba) =
+        crate::img::decode_png(include_bytes!("../../../../assets/tortty-64.png"))?;
+    winit::window::Icon::from_rgba(rgba, width, height).ok()
+}
+
+#[cfg(test)]
+mod icon_tests {
+    /// The icon is a build-time asset, so a broken PNG would only show as a
+    /// missing taskbar icon on somebody else's desktop: this is the test that says
+    /// it decodes, at the size the WM expects, with its transparency intact.
+    #[test]
+    fn the_window_icon_decodes_with_its_alpha() {
+        let (width, height, rgba) =
+            crate::img::decode_png(include_bytes!("../../../../assets/tortty-64.png"))
+                .expect("assets/tortty-64.png decodes");
+        assert_eq!((width, height), (64, 64));
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        // the rounded corner is outside the window body: transparent
+        assert_eq!(rgba[3], 0, "the top-left corner is outside the frame");
+        // the centre is the window body: opaque
+        let centre = ((32 * 64) + 32) * 4;
+        assert_eq!(rgba[centre + 3], 255, "the middle of the icon is the body");
+    }
+}

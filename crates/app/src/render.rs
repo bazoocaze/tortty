@@ -18,6 +18,8 @@ use tortty_core::term::{sanitize_title, Progress};
 use tortty_core::{Color, Span, Term};
 use winit::window::Window;
 
+use crate::img::decode_png;
+
 use crate::atlas::{bind_atlas, globals_buffer, globals_layout, Atlas};
 use crate::glyph::{self, Fonts};
 use crate::prof;
@@ -2671,38 +2673,6 @@ fn sixel(
         return None;
     }
     Some((raster.width, raster.height, raster.rgba))
-}
-
-/// PNG → RGBA8 (the app owns the decoder; the core does not carry one).
-fn decode_png(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(data))
-        .read_info()
-        .ok()?;
-    let mut buf = vec![0; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buf).ok()?;
-    let (pw, ph) = (info.width, info.height);
-    let mut out = Vec::with_capacity((pw as usize) * (ph as usize) * 4);
-    match info.color_type {
-        png::ColorType::Rgba => out.extend_from_slice(&buf[..info.buffer_size()]),
-        png::ColorType::Rgb => {
-            for px in buf[..info.buffer_size()].as_chunks::<3>().0 {
-                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
-            }
-        },
-        png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha => {
-            let n = if info.color_type == png::ColorType::Grayscale {
-                1
-            } else {
-                2
-            };
-            for px in buf[..info.buffer_size()].chunks_exact(n) {
-                let a = if n == 2 { px[1] } else { 255 };
-                out.extend_from_slice(&[px[0], px[0], px[0], a]);
-            }
-        },
-        png::ColorType::Indexed => return None, // rare: icat sends RGBA
-    }
-    Some((pw, ph, out))
 }
 
 /// Paints one rectangle into the canvas at `at`, clipped to the image. `replace`

@@ -313,9 +313,14 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   ([`EXTERNALS.md`](EXTERNALS.md)).
 - Window name: `tortty` in both dialects — `WM_CLASS` on X11 and the `app_id` on
   Wayland — set explicitly, so a renamed binary still groups in the dock under
-  the menu entry and finds its icon. **limit:** the icon itself is the
-  installer's pair (`tortty.svg` + the `.desktop`); a binary run from anywhere
-  else has neither and the dock falls back to a generic gear.
+  the menu entry and finds its icon.
+- Window icon: the drawing travels **inside the binary** (`assets/tortty-64.png`,
+  64x64 RGBA, rasterized from the same `tortty.svg`) and goes out as
+  `_NET_WM_ICON`, which is what the X11 window list draws — the `.desktop` and the
+  theme are never consulted there, so a binary run from anywhere still shows the
+  cat. Wayland answers `NoIcon` and takes the `.desktop` instead. **limit:** the
+  dock and the menu still need the installer's pair (`tortty.svg` + the
+  `.desktop`); without them that side falls back to a generic gear.
 - Chrome: the buttons of the bar and the sidebar own their colours — the label
   of an inactive one is a fixed ink (`#7f7f7f`, no longer the palette's slot 8,
   which a theme or `bold_as_bright` moves), its body is the bar's `color0`

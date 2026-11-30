@@ -12,6 +12,7 @@ mod damage;
 mod debugsock;
 mod frame;
 mod glyph;
+mod img;
 mod keys;
 mod log;
 mod mouse;

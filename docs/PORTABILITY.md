@@ -48,7 +48,8 @@ gate are in `AGENTS.md` (`tools/platform-gate.sh` fails if `std::os::unix`,
 `libc::`, `windows_sys::`, `winapi::` or `winit::platform::` appears anywhere else
 in `crates/`). The app asks for a capability — `platform::try_lock`,
 `platform::hangup`, `platform::shell_quote`, `platform::open_uri`,
-`platform::keycap` — and the name of a system exists only there. Linux has the
+`platform::keycap`, `platform::window_icon` — and the name of a system exists only
+there. Linux has the
 full implementation and it is the measured one; Windows has a minimal one
 (`platform/windows.rs`), written on 2026-11-22 and measured in the same day, which
 is what the next section records. macOS has none.

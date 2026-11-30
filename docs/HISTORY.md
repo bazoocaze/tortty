@@ -2,6 +2,13 @@
 
 Concise history of past activities. A maximum of 5 lines per activity.
 
+## 2026-11-29 — the window list draws the cat, because the icon travels in the binary
+
+- The taskbar showed a generic window glyph even with `tortty.svg` and the `.desktop` installed: the MATE window list draws `_NET_WM_ICON`, a property of the window, and tortty published none — measured next to a `virt-manager` that had the property and its icon.
+- `assets/tortty-64.png` (64x64 RGBA, rasterized from the same `tortty.svg` with librsvg) is now carried in the binary and set through `platform::window_icon`, the seam's new capability; `winit` writes `_NET_WM_ICON` on X11, `WM_SETICON` on Windows, and answers `NoIcon` on Wayland, where the `.desktop` is what matters.
+- The PNG decoder moved to `crates/app/src/img.rs`: the kitty graphics path and the icon need the same "PNG to RGBA8", and two copies would drift.
+- Proven by pixels, not by intention: `xprop _NET_WM_ICON` returns `64, 64` plus 4096 values that match the PNG **exactly** (4096/4096, non-premultiplied ARGB), and a screenshot of the bottom bar shows the cat on the new instance beside the generic glyph on the old one.
+
 ## 2026-11-29 — the icon is the calico cat, and gdk-pixbuf only looks at 256 bytes
 
 - The shipped icon carried a cat emoji as a bitmap; the owner's own illustration replaced it, cropped to the head and flush with the window frame on top, bottom and right, so the crop hides in the frame. Window, prompt and frame stay vector; the cat is a bitmap embedded at 134x152 px, which is 1:1 on a 256 px icon — the largest a desktop draws.

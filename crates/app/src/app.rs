@@ -5483,6 +5483,10 @@ impl ApplicationHandler<UserEvent> for App {
         // K19: the window class `StartupWMClass` looks for is set by the
         // platform, not inherited from the executable name.
         let attrs = platform::name_window(attrs);
+        // The X11 window list draws `_NET_WM_ICON`, never the `.desktop`: without
+        // this the taskbar shows the generic window glyph even when the icon and
+        // the entry are installed (measured 2026-11-29 on MATE).
+        let attrs = platform::window_icon(attrs);
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
