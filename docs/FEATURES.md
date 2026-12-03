@@ -79,7 +79,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   `DECKPNM`/`DECSTR`/`RIS` take it back); modifiers as a parameter; DECCKM;
   Shift+Tab; Ctrl+letter; Alt as an ESC prefix; dead keys and composition (ABNT2
   `~ ^ ´`); printable text from the event on non-US layouts. **limit:** `DECKPAM`
-  does not change the bytes of the keypad ([`LIMITATIONS.md`](LIMITATIONS.md)).
+  does not change the bytes of the keypad ([`LIMITATIONS.md`](LIMITATIONS.md),
+  `LIM23`).
 - kitty keyboard protocol: push/pop/set/query, flag 1 (disambiguate), flag 2
   (event types, release `:3`), flag 4 (alternate keys: `CSI 97:65:97;2u`), flag 8
   (all keys as CSI u), flag 16 (associated text). **limit:** the alternate pair
@@ -138,7 +139,7 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
 - `wgpu`, one pipeline and one draw call per category (background, glyph,
   underline, cursor); the adapter is chosen by rule, hardware before CPU.
   **limit:** no rasterizer of our own, and the CPU adapter serves content, not a
-  confined session ([`LIMITATIONS.md`](LIMITATIONS.md)).
+  confined session ([`LIMITATIONS.md`](LIMITATIONS.md), `LIM8`).
 - Font in **points** converted by DPI, cell metric from the advance of `M`,
   baseline layout, whole cells.
 - Bold and italic from a real face, no synthesis: without the face it falls back
@@ -563,7 +564,7 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   ([`PORTABILITY.md`](PORTABILITY.md)). **limit:** on Wayland the window position
   is the compositor's, so `x`/`y` are neither requested nor remembered, and the
   clipboard rides `XWayland` — where there is none, there is none
-  ([`LIMITATIONS.md`](LIMITATIONS.md)).
+  ([`LIMITATIONS.md`](LIMITATIONS.md), `LIM7`).
 - Windows 10/11 opens a window, draws and runs ConPTY, measured on 2026-11-22 in
   the Windows 10 21H2 guest (`M-X`). **limit:** the port is minimal — no debug
   socket, no last words on close, no child cwd for the title, no macOS build

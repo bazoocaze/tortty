@@ -84,7 +84,7 @@ the app's own `state` verb for every fact that does not need a pixel.
   the X11 one (mutter coalesces a batch into a single axis event), which is a fact
   about the probe, not about a hand on a touchpad.
 - The clipboard is the exception, and it has its own line in
-  [`LIMITATIONS.md`](LIMITATIONS.md): `arboard` speaks X11 here, so copy and paste
+  [`LIMITATIONS.md`](LIMITATIONS.md) (`LIM7`): `arboard` speaks X11 here, so copy and paste
   ride `XWayland` and mutter's bridge to the Wayland clipboard.
 - The `app_id` was never set: `winit` writes the Wayland name only when
   `platform_specific.name` is present, and the seam was calling the X11 extension
@@ -158,8 +158,8 @@ severity. None of them is architectural.
 6. **Clipboard and IME**: the clipboard is in and it is the seam's
    (`has_primary`, `primary_get`/`primary_set`, `arboard` under them); on Wayland
    it rides `XWayland`, which is a limit of its own
-   ([`LIMITATIONS.md`](LIMITATIONS.md)). IME is still to come — `winit::Ime`
-   exists on all targets.
+   ([`LIMITATIONS.md`](LIMITATIONS.md), `LIM7`). IME is still to come — `winit::Ime`
+   exists on all targets, and it is `LIM22`.
 7. **Bracketed paste / terminal modes**: nothing to do, it is the parser's.
 8. **Wayland**: the client does not choose the window position (it never will).
    Geometry persistence on Wayland stores size and maximized, not `x`/`y`.
@@ -167,7 +167,8 @@ severity. None of them is architectural.
    instead of emulated: the cwd of the front process (Linux reads
    `/proc/<pid>/cwd`; Windows has no `/proc`), the farewell of `SIGHUP` (`B48` —
    ConPTY kills the tree), and an editor from `$VISUAL`/`$EDITOR`. The seam returns
-   `Option`/`Err` with the reason; the feature code says so in `LIMITATIONS.md`.
+   `Option`/`Err` with the reason; what a user meets as a limit is `LIM9`–`LIM12` of
+   [`LIMITATIONS.md`](LIMITATIONS.md).
 
 ## Distribution
 

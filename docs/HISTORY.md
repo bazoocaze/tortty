@@ -1799,7 +1799,7 @@ primeira.
 
 ## 2026-11-24 — notifications: one state, two destinations
 
-- The whole design lives in one place (`docs/NOTIFICATIONS_REFACTOR.md`, a task file outside the repo): **progress** is a state (drawn the same wherever you are, gone by itself, never asks for you) and **notification** is a call (its life depends on where the user is); one event may write to both.
+- The whole design lives in one place (`docs/NOTIFICATIONS_REFACTOR.md`, a gitignored task file, deleted once it landed): **progress** is a state (drawn the same wherever you are, gone by itself, never asks for you) and **notification** is a call (its life depends on where the user is); one event may write to both.
 - `State` became a **table row** (`bits()`: in flight / asks for you), with a new `paused`; `idle` asks for you now, and a repeated report stays silent — no need to look at the previous state, and the second command's `done` is no longer eaten by idempotence.
 - Wire fixes: `9;4;2`/`4` notify now (they were swallowed), and `9;4;0` removes the record, not only the bar (the `0` arm of `from_progress` was dead).
 - `notif_text`/`notif_state`/`notif_title` became `notif::List`: eight entries per tab, one per `(source, id)`, with `title`/`body` apart; the chip and the notification toast are gone, and the tab's bell has a single life, decided by presence.

@@ -91,6 +91,12 @@ the two settings are independent.
 | `OSC 99 ; metadata ; payload` | kitty's identified notification — see [OSC 99](#osc-99) |
 | `OSC 7501 ; …` | program status — see [OSC 7501](#program-status-osc-7501) |
 
+A notification's destination is the window: toast, tab badge, workspace card and
+window urgency. There is no D-Bus, no portal and no
+`org.freedesktop.Notifications` — a notification carries no sender identity of its
+own, so anything the child sent would arrive wearing the terminal's face, and a
+remote `ssh` session popping system-level notices is spoofing, not a feature.
+
 The whole OSC body is capped at **4096 bytes** (the image form gets its own,
 much larger cap). An OSC past the cap is dropped whole, never truncated into
 something that parses.
