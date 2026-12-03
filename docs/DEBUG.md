@@ -307,6 +307,17 @@ it goes to [`EXTERNALS.md`](EXTERNALS.md), with the proof.
   the `Cargo.lock` version, not against the web documentation.
 - **The `surface` must be reconfigured on every resize** (format, size),
   otherwise a frame with garbage or a `Validation Error` in the log.
+- **`Limits::downlevel_defaults()` caps a texture at 2048 px, the surface
+  included** — and `wgpu` answers a validation error with a **panic**. The device
+  asks for `downlevel_defaults().using_resolution(adapter.limits())`: downlevel
+  everywhere else, the adapter's resolution for textures. With the plain defaults,
+  the first maximize on a 4K monitor killed the app with
+  `Requested was (3838, 2129), maximum extent for either dimension is 2048`.
+  The atlas is the exception: it stays at `ATLAS_SIZE` (2048), a glyph shelf and
+  not a mirror of the window.
+- **A window past the adapter's limit is still a validation error** (16384 px on
+  RADV, measured with `vulkaninfo`): the surface does not scale a bigger window
+  down, so there is nothing to draw into.
 - **`Usage::COPY_DST` on the atlas** and `write_texture` in the same command
   that draws needs care: upload the atlas *before* the frame's render pass.
 - **The atlas format is `R8`** (alpha): the shader colors by the instance

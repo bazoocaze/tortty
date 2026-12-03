@@ -312,7 +312,12 @@ impl Renderer {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("tortty"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            // downlevel defaults keep the device portable, but their 2048 px texture
+            // limit is smaller than a 4K window: a surface configure above it is a
+            // validation error, and wgpu answers a validation error with a panic. The
+            // resolution of the adapter is the honest ceiling — the atlas stays at
+            // ATLAS_SIZE.
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,

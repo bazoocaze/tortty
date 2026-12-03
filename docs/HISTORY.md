@@ -2,6 +2,13 @@
 
 Concise history of past activities. A maximum of 5 lines per activity.
 
+## 2026-12-03 — a 4K window was a panic: the device asked for 2048 px
+
+- The first resize — or maximize — on the owner's new 4K monitor killed the app: `Surface::configure` → `Validation Error … Requested was (3838, 2129), maximum extent for either dimension is 2048`, and `wgpu` answers a validation error with a **panic**. The device asked for `Limits::downlevel_defaults()`, whose `max_texture_dimension_2d` is 2048; the adapter (RADV RENOIR) has 16384.
+- Fix: `downlevel_defaults().using_resolution(adapter.limits())` — downlevel everywhere else, the adapter's resolution for textures, which is what a surface extent is. The atlas stays at `ATLAS_SIZE`: a glyph shelf, not a mirror of the window.
+- Reproduced on the owner's display (3838×2129, panic in the old binary), then verified on the release build maximized with `wmctrl`: alive, 3840×2129, only the usual GPU line on stderr. Under `Xvfb` at 3840×2160 the grid came out 341×99 cells with `drawn` climbing, `skips` 0.
+- The ceiling that remains: a window past the adapter's limit (16384 px here) is still a validation error, not a scaled draw — no real display reaches it.
+
 ## 2026-11-29 — the 133 clock is the `C`, not the `B`
 
 - The `shell_notify_secs` floor was measured from `133;B` (prompt end) with `133;C` only as a fallback, so the time the user spent typing counted as the command's: a prompt that sat 20 s before a 1 s `ls` notified as 21 s, and the more you think, the worse the lie.
