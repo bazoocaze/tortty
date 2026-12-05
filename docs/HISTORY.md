@@ -3,6 +3,18 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-05 — `Shift` takes the mouse back from a child (`B88`)
+
+- With `?1000`/`?1002`/`?1003` active only `Alt+Left` answered, so a drag over `htop` or `mc` selected nothing and copying needed a chord of this project's own.
+- One pure rule (`escapes_child`) at the press: `Shift` takes any button — the selection on `Left`, the menu on `Right`, the paste on `Middle` — while `Alt` keeps the left one for the block. A press we consumed takes its own release (`press_ours`); the wheel stays the child's.
+- Measured on `Xvfb` with `xdotool` and the socket: mouse mode on, `Shift`+drag selects the text and the child receives **no** mouse byte; `Alt`+drag is still a block; `Shift`+right opens the grid's menu; `Shift`+middle pastes. `LIM19` left `LIMITATIONS.md`.
+
+## 2026-12-04 — limits: the ruler is the deviation
+
+- A limitation is a deviation from three sources: the core of a terminal (text in, text out), what tortty declares (`TERM`, the protocols it accepts), and the behavior it establishes itself. Absence outside those is an addition, even when every other terminal has it.
+- Entries carry `LIM<n>`, one behavior each; `Platform` split per OS; `NOTIFICATIONS_REFACTOR.md` and the draft `limitations.txt` deleted, their `D-Bus` refusal moved to `VT.md`, where the escapes it explains live.
+- `B84` dismissed: ending the search on the line it found is the behavior, not a defect.
+
 ## 2026-12-03 — a 4K resize killed the app: the device capped at 2048 px
 - `Surface::configure` → `Validation Error … Requested was (3838, 2129), maximum extent for either dimension is 2048`: `wgpu` turns that into a **panic**, so a wrong limit kills it. The limit came from `downlevel_defaults()` (2048); the adapter (RADV RENOIR) has 16384.
 - Fix: `downlevel_defaults().using_resolution(adapter.limits())` — downlevel elsewhere, the adapter's resolution for textures; the atlas stays `ATLAS_SIZE`, a glyph shelf, not the window.

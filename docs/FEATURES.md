@@ -109,7 +109,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   column of a table, not the ends of its lines. **limit:** a block is carried
   across a resize by its two corners (the reflow does not re-derive the
   rectangle), and with the child asking for the mouse a plain drag is reported
-  to it instead — Alt+drag still selects a block.
+  to it instead: `Shift`+drag takes it back (`B88`) and `Alt`+drag draws the
+  block.
 - Context menu (`M-V`, `B64`): **one menu, four contexts**, chosen by where the
   pointer is — on the grid (**Copy**, **Paste**, **Open link**, **New tab**), on a
   workspace card (**New workspace**, **Rename**, **Move up**, **Move down**,

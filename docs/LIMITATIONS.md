@@ -137,10 +137,6 @@ promise.
   carries it by its two corners through the reflow, so a block dragged across rows
   that rewrap comes back near — not equal — to what it was. Re-deriving it would mean
   re-finding each row's text, which is the cost the shape does not pay for.
-- **LIM19 · With the child holding the mouse, only `Alt+Left` selects.** A press on the
-  grid belongs to the program (`B5`), and `Shift` — the escape every other terminal
-  gives — does not take it back; `Alt+Left` drags a local block instead, and its
-  release ends the gesture even with Alt already up.
 - **LIM20 · No `IRM`** (insert mode). `xterm-256color` declares `smir`/`rmir`, so a
   program that asks for insert mode gets the mode it did not ask for. It costs more
   than it looks — inserting a cell means a branch in `put_ascii_run`, which is the

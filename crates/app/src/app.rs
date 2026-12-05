@@ -2059,17 +2059,32 @@ impl App {
         // ours, is the pointer's business (`open_menu`): over the grid the child
         // may have asked for the mouse, over the sidebar and the bar it never did
         if btn == crate::mouse::RIGHT && state == ElementState::Pressed && self.open_menu(hit) {
+            // a press we consumed takes its own release with it
+            self.press_ours = true;
             return;
         }
-        // Alt+Left drags a local block selection instead of reporting to the
-        // child (`B5` already gives Alt that meaning without the mouse). The
-        // press decides the gesture: it starts one only when the child holds
-        // no button, and its release ends it even with Alt already up.
+        // `Shift` is the escape from a child that holds the mouse (`B88`): it
+        // takes every press back — the selection on `Left`, the menu on `Right`,
+        // the paste on `Middle` — which is the gesture every other terminal
+        // gives. `Alt` is the same escape on `Left` alone, where it draws a
+        // block (`B5` already gives Alt that meaning without the mouse). The
+        // press decides the gesture: it starts one only when the child holds no
+        // button, and its release ends it even with the modifier already up.
+        let escape = escapes_child(btn, self.mods.shift_key(), self.mods.alt_key());
         if btn == crate::mouse::LEFT
-            && ((state == ElementState::Pressed && self.mods.alt_key() && self.held.is_none())
+            && ((state == ElementState::Pressed && escape && self.held.is_none())
                 || (state == ElementState::Released && self.tabs[self.active].dragging))
         {
             self.select_input(state, button, hit);
+            return;
+        }
+        if btn == crate::mouse::MIDDLE
+            && state == ElementState::Pressed
+            && escape
+            && self.held.is_none()
+        {
+            self.select_input(state, button, hit);
+            self.press_ours = true;
             return;
         }
         if self.tabs[self.active].term.mouse_mode == 0 {
@@ -5430,6 +5445,14 @@ fn key_from_spec(spec: &str) -> Option<KeyIn<'_>> {
     })
 }
 
+/// Does this press belong to us while a child holds the mouse? `Shift` takes
+/// any button back; `Alt` takes the left one, where it also makes the selection
+/// a block. The wheel is not here: it stays the child's, shift or not. Pure, so
+/// the escape is testable without a window.
+fn escapes_child(btn: u8, shift: bool, alt: bool) -> bool {
+    shift || (alt && btn == crate::mouse::LEFT)
+}
+
 /// Does the pointer's answer to "what are you standing on" ask for a frame?
 /// Only a change does, and only a change *onto* the chrome: motion over the
 /// grid is the child's business (it may repaint by itself), and moving within
@@ -5996,6 +6019,25 @@ fn drop_legacy_default(name: &str, idx: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Shift` is the escape a child cannot take: every button comes back to us,
+    /// while `Alt` only takes the left one (`B88`, `B5`).
+    #[test]
+    fn shift_takes_every_button_back_from_a_child_that_holds_the_mouse() {
+        use crate::mouse::{LEFT, MIDDLE, RIGHT};
+        assert!(
+            !escapes_child(LEFT, false, false),
+            "no modifier, the child's"
+        );
+        assert!(!escapes_child(RIGHT, false, false));
+        assert!(!escapes_child(MIDDLE, false, false));
+        for btn in [LEFT, MIDDLE, RIGHT] {
+            assert!(escapes_child(btn, true, false), "shift on {btn}");
+        }
+        assert!(escapes_child(LEFT, false, true), "alt draws a block");
+        assert!(!escapes_child(RIGHT, false, true), "alt is not the menu's");
+        assert!(!escapes_child(MIDDLE, false, true));
+    }
 
     /// The hover tint lives on the chrome's reaction to motion: a frame is
     /// asked for exactly when the pointer moves *onto* or *off* a button —
