@@ -212,6 +212,11 @@ Details that save time:
   bringing down the instance the owner is using.
 - **`import -window`/`xwd` do not need focus** — `xdotool` is the one that needs
   it, and on Xvfb it sends it to the window of the isolated display.
+- **On `Xvfb` the modifier needs `xdotool windowfocus $WID` first**: the pointer
+  press arrives without it and `Shift`/`Alt` never do, so the app reads the press
+  as unmodified and the probe measures the opposite of the code (measured
+  2026-12-05 chasing `B88`; `xdotool key a` reaching the child through `cat` is
+  the cheap way to prove the focus landed).
 - **Without `/dev/dri` `wgpu` falls back to llvmpipe, and llvmpipe draws** under
   Xvfb (that is how emoji, ligature and damage were checked on 2026-11-02). It
   serves for content and geometry; a performance number is only valid on the
