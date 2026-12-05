@@ -526,23 +526,30 @@ impl Metrics {
 impl Layout {
     /// Lays out the bar, the cards and the toast. `ws` is the workspace count and
     /// `card_off` the first card in sight (`B42`).
+    ///
+    /// No bar (`Metrics::bar` is `0`, which is what one tab gets) means no slot at
+    /// all: the row the bar would take is the grid's first, and a slot there would
+    /// answer for a press meant for the child's text (`B89`).
     #[must_use]
     pub fn build(m: Metrics, tabs: &[Tab<'_>], ws: usize, card_off: usize) -> Layout {
-        let mut slots = Vec::with_capacity(tabs.len());
-        #[allow(clippy::cast_precision_loss)] // a column count, far below 2^23
-        let total = m.cols as f32 * m.cw;
-        let mut x = 0.0;
-        for (i, t) in tabs.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let w = (tab_cells(i, t) as f32 * m.cw).min(total - x);
-            if w <= 0.0 {
-                break;
+        let mut slots = Vec::new();
+        if m.bar > 0.0 {
+            slots.reserve(tabs.len());
+            #[allow(clippy::cast_precision_loss)] // a column count, far below 2^23
+            let total = m.cols as f32 * m.cw;
+            let mut x = 0.0;
+            for (i, t) in tabs.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let w = (tab_cells(i, t) as f32 * m.cw).min(total - x);
+                if w <= 0.0 {
+                    break;
+                }
+                slots.push(Slot {
+                    i,
+                    rect: [x, -m.bar, w, m.ch],
+                });
+                x += w;
             }
-            slots.push(Slot {
-                i,
-                rect: [x, -m.bar, w, m.ch],
-            });
-            x += w;
         }
         let card_h = m.card_h();
         let bottom = m.card_bottom();
@@ -1116,6 +1123,31 @@ mod tests {
             scene_at((300.0, 100.0), &layout, Parts::default()).hit(),
             Hit::Grid
         );
+    }
+
+    /// A single tab draws no bar, so the bar has no slots: the first row of the
+    /// grid is the child's text, not the invisible tab's (`B89`).
+    #[test]
+    fn without_a_bar_the_first_row_belongs_to_the_grid() {
+        let m = Metrics {
+            bar: 0.0,
+            ..metrics()
+        };
+        let layout = Layout::build(m, &tabs(), 1, 0);
+        assert!(layout.tabs.is_empty(), "no bar, no slot");
+        // the first row of the grid, right of the sidebar: window px
+        let first_row = (190.0, f64::from(m.pad + m.ch / 2.0));
+        assert_eq!(layout.tab_at(first_row.0, first_row.1), None);
+        let scene = Scene {
+            metrics: m,
+            window_w: 184.0 + 400.0,
+            at: first_row,
+            layout: &layout,
+            menu: None,
+            toast: None,
+            scrollbar: None,
+        };
+        assert_eq!(scene.hit(), Hit::Grid);
     }
 
     // ---- scrollbar ----

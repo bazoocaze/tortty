@@ -3,6 +3,12 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-05 — the first row was the invisible tab's (`B89`)
+
+- With one tab there is no bar (`bar_h` is `0`), but `Layout::build` still made a slot per tab at `[x, -bar, w, ch]` — with `bar = 0` that is exactly the first grid row. The painter already skipped the bar with one tab; the hit test did not, so the first line answered as `Hit::Tab(0)`.
+- Measured: the right button there offered `New tab`/`Close tab` instead of the grid's menu, and no selection could start.
+- Now `Metrics::bar == 0` builds no slot and a test keeps the press on `Hit::Grid`. After: `Shift`+drag on the first row selects, the plain drag is the child's, the menu is the grid's.
+
 ## 2026-12-05 — `Shift` takes the mouse back from a child (`B88`)
 
 - With `?1000`/`?1002`/`?1003` active only `Alt+Left` answered, so a drag over `htop` or `mc` selected nothing and copying needed a chord of this project's own.
