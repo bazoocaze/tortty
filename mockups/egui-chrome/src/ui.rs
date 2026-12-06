@@ -11,6 +11,22 @@ pub const FG: Color32 = Color32::from_rgb(0xd6, 0xd6, 0xd6);
 pub const DIM: Color32 = Color32::from_rgb(0x7f, 0x7f, 0x7f);
 pub const ALERT: Color32 = Color32::from_rgb(0xcd, 0xcd, 0x00);
 
+/// Rows the card's context menu lists with nothing behind them: what is being
+/// judged is the shape of a longer menu, so the labels go from one word to six
+/// and the box grows to the widest of them.
+const INERT_ROWS: [&str; 10] = [
+    "new tab",
+    "new workspace",
+    "open in new tab",
+    "copy as path",
+    "split right",
+    "close all tabs",
+    "reset terminal",
+    "move to next workspace",
+    "close every tab of this workspace",
+    "quit",
+];
+
 pub struct Tab {
     title: String,
     alert: bool,
@@ -148,6 +164,7 @@ impl State {
         area.show(ui, |ui| {
             let mut target: Option<usize> = None;
             let mut rename: Option<usize> = None;
+            let mut close: Option<usize> = None;
             let mut reorder: Option<(usize, usize)> = None;
             for i in 0..self.ws.len() {
                 let active = i == self.front;
@@ -211,16 +228,24 @@ impl State {
                     rename = Some(i);
                     self.rename = self.ws[i].name.clone();
                 }
+                // the rows only record the intent: removing the card here would
+                // shift the indices under the `for` above and the next turn of
+                // the loop would read past the end
                 resp.context_menu(|ui| {
                     if ui.button("rename").clicked() {
-                        self.renaming = Some(i);
-                        self.rename = self.ws[i].name.clone();
-                        ui.close_menu();
+                        rename = Some(i);
+                        ui.close();
                     }
                     if ui.button("close").clicked() && self.ws.len() > 1 {
-                        self.ws.remove(i);
-                        self.front = self.front.min(self.ws.len() - 1);
-                        ui.close_menu();
+                        close = Some(i);
+                        ui.close();
+                    }
+                    ui.separator();
+                    // rows without a behaviour behind them: what is being judged
+                    // here is the shape of a longer menu — how many rows fit and
+                    // how wide a row of two or three words makes the box
+                    for label in INERT_ROWS {
+                        let _ = ui.button(label);
                     }
                 });
                 // egui's drag and drop: the payload is the index, the target is
@@ -238,11 +263,16 @@ impl State {
                 self.move_ws(from, to);
                 egui::DragAndDrop::clear_payload(ui.ctx());
             }
+            if let Some(c) = close {
+                self.ws.remove(c);
+                self.front = self.front.min(self.ws.len() - 1);
+            }
             if let Some(t) = target {
                 self.front = t;
             }
             if let Some(r) = rename {
                 self.renaming = Some(r);
+                self.rename = self.ws[r].name.clone();
             }
         });
     }
