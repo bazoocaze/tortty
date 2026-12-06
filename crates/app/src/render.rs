@@ -1142,6 +1142,10 @@ impl Renderer {
     /// per item and the row under the pointer filled in.
     fn menu(&mut self, mv: &MenuView) {
         let cw = self.fonts.cw;
+        // the gutter is the box's promise and the label's offset: one number, or
+        // a wider box that still draws the text one cell in (which is what it did)
+        #[allow(clippy::cast_precision_loss)] // cells, far below 2^23
+        let gutter = crate::chrome::MENU_GUTTER_X * cw;
         let [x0, y0, w, _] = mv.layout.rect;
         let base = self.color(Color::Default, self.bg);
         let ink = self.color(Color::Default, self.fg);
@@ -1190,7 +1194,7 @@ impl Renderer {
             // `+1.0`: a cell is a fractional number of pixels, and `ceil` is what
             // keeps the last letter of a label from falling off a rounded-down
             // limit — the gutter has the pixel to spare
-            self.chrome_text(label, x + cw, y, fg, width - 2.0 * cw + 1.0);
+            self.chrome_text(label, x + gutter, y, fg, width - 2.0 * gutter + 1.0);
         }
     }
 

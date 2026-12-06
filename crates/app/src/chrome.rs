@@ -680,8 +680,10 @@ pub enum Anchor {
     Pointer,
 }
 
-/// Cells of gutter on each side of a menu label.
-const MENU_GUTTER: usize = 1;
+/// Cells of gutter each side of a menu label, and each end of the box. Vertical 0
+/// draws the text on the row's top edge, the way a cell does.
+pub const MENU_GUTTER_X: f32 = 2.0;
+pub const MENU_GUTTER_Y: f32 = 0.5;
 
 /// The right-button menu of the grid (`M-V`): one row per item, hanging from the
 /// pointer, in the same origin space as the rest of the chrome. Built on demand
@@ -707,12 +709,16 @@ impl Menu {
             .map(|i| i.label().chars().count())
             .max()
             .unwrap_or(0);
-        let cells = (text + 2 * MENU_GUTTER).clamp(1, m.cols.max(1));
+        // the integer is what a column can be clamped by, the float is what the box
+        // is drawn with: half a cell is half a cell
+        let pad = MENU_GUTTER_X.ceil() as usize;
+        let cells = (text + 2 * pad).clamp(1, m.cols.max(1));
         let count = items.len().clamp(1, m.rows.max(1));
         #[allow(clippy::cast_precision_loss)]
-        let (width, step) = (cells as f32 * m.cw, m.ch);
-        #[allow(clippy::cast_precision_loss)]
-        let height = step * count as f32;
+        let (text_cells, rows) = (text as f32, count as f32);
+        let width = (text_cells + 2.0 * MENU_GUTTER_X) * m.cw;
+        let step = m.ch;
+        let height = (rows + 2.0 * MENU_GUTTER_Y) * step;
         let (left, top) = match anchor {
             Anchor::Cell => {
                 let (col, row) = m.cell_at(at.0, at.1);
@@ -737,18 +743,18 @@ impl Menu {
         // `min(min, max)`: in a window too small for the box, the top/left wins
         let left = left.clamp(min_x.min(max_x), max_x);
         let top = top.clamp(min_y.min(max_y), max_y);
-        let mut rows = Vec::with_capacity(count);
+        let mut rows_slot = Vec::with_capacity(count);
         for i in 0..count {
             #[allow(clippy::cast_precision_loss)]
-            let y = top + i as f32 * step;
-            rows.push(Slot {
+            let y = top + (MENU_GUTTER_Y + i as f32) * step;
+            rows_slot.push(Slot {
                 i,
                 rect: [left, y, width, step],
             });
         }
         Menu {
             rect: [left, top, width, height],
-            rows,
+            rows: rows_slot,
             items,
         }
     }
@@ -848,11 +854,29 @@ mod tests {
         assert_eq!(menu.rows.len(), GRID_MENU.len());
         assert_eq!(menu.rect[0], 10.0, "the pointer's cell, in origin space");
         assert_eq!(menu.rect[1], 0.0);
-        // the widest label plus a cell of gutter on each side: "Open link" = 9
-        assert_eq!(menu.rect[2], 11.0 * 10.0);
-        // a click inside a row names it, one pixel below the box names nothing
-        let y = 24.0 + 20.0 * 1.5;
-        assert_eq!(menu.row_at(m, 184.0 + 20.0, y), Some(1));
+        // the widest label plus the gutter on each side: "Open link" is 9 cells
+        let label = Item::OpenLink.label().chars().count();
+        #[allow(clippy::cast_precision_loss)] // cells, far below 2^23
+        let width = (label as f32 + 2.0 * MENU_GUTTER_X) * 10.0;
+        assert_eq!(menu.rect[2], width);
+        // the box is the rows plus the vertical gutter at both ends, and the first
+        // row starts below the box's top by that much
+        assert_eq!(
+            menu.rect[3],
+            (GRID_MENU.len() as f32 + 2.0 * MENU_GUTTER_Y) * 20.0
+        );
+        let half = MENU_GUTTER_Y * 20.0;
+        assert_eq!(menu.rows[0].rect[1] - menu.rect[1], half);
+        // a click inside a row names it; the margin above the first row is not one
+        assert_eq!(
+            menu.row_at(m, 184.0 + 20.0, 24.0 + f64::from(half) - 1.0),
+            None,
+            "the top margin is not a row"
+        );
+        assert_eq!(
+            menu.row_at(m, 184.0 + 20.0, 24.0 + f64::from(half) + 20.0 * 1.5),
+            Some(1)
+        );
         assert_eq!(menu.row_at(m, 184.0 + 20.0, 24.0 + 20.0 * 4.5), None);
         // near the bottom (row 9 of 10) it flips up instead of running off
         let low = Menu::build(m, &GRID_MENU, Anchor::Cell, (184.0, 24.0 + 9.5 * 20.0));
@@ -867,12 +891,15 @@ mod tests {
     #[test]
     fn a_card_menu_hangs_from_the_pointer_and_fits_the_window() {
         let m = metrics();
-        // "Close workspace" is 15 cells + 2 of gutter = 17
+        // "Close workspace" is 15 cells, plus the gutter on each side
         let menu = Menu::build(m, &CARD_MENU, Anchor::Pointer, (20.0, 24.0 + 40.0));
         assert_eq!(menu.rows.len(), CARD_MENU.len());
         assert_eq!(menu.rect[0], 20.0 - 184.0, "the pointer, over the sidebar");
         assert_eq!(menu.rect[1], 40.0);
-        assert_eq!(menu.rect[2], 17.0 * 10.0);
+        let label = Item::CloseWorkspace.label().chars().count();
+        #[allow(clippy::cast_precision_loss)] // cells, far below 2^23
+        let width = (label as f32 + 2.0 * MENU_GUTTER_X) * 10.0;
+        assert_eq!(menu.rect[2], width);
         // the window in origin space runs from -(pad+side) to cols*cw: the box
         // never leaves it, neither at the right edge nor in the left margin
         let right = Menu::build(m, &CARD_MENU, Anchor::Pointer, (570.0, 100.0));
@@ -885,9 +912,16 @@ mod tests {
             margin.rect[0], -184.0,
             "nor past the left edge of the window"
         );
-        // a click in its first row names row 0, the one under the pointer
+        // the pointer sits on the box's top margin: the first row is below it by
+        // the vertical gutter
         let px = 20.0;
-        assert_eq!(menu.row_at(m, px, 24.0 + 40.0 + 5.0), Some(0));
+        let half = f64::from(MENU_GUTTER_Y) * 20.0;
+        assert_eq!(
+            menu.row_at(m, px, 24.0 + 40.0 + half - 1.0),
+            None,
+            "the pointer's own line is margin"
+        );
+        assert_eq!(menu.row_at(m, px, 24.0 + 40.0 + half + 5.0), Some(0));
         // at the bottom of the window it is pulled up, not cut
         let low = Menu::build(m, &CARD_MENU, Anchor::Pointer, (20.0, 24.0 + 199.0));
         assert!(low.rect[1] + low.rect[3] <= 10.0 * 20.0);

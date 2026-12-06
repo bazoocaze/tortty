@@ -3,6 +3,12 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-06 — the menu gutter is cells, on both axes
+
+- `MENU_GUTTER` was a `usize` for the sides only, and `render.rs` drew the label at `x + cw` — one cell, hardcoded. A wider gutter therefore widened the box on the right and moved nothing: 4 cells looked like 1 on the left.
+- Now `MENU_GUTTER_X`/`MENU_GUTTER_Y` are `f32` — 2 cells each side, half a cell above and below — and the painter takes its offset and its clip from the same number. A row keeps the height of one cell: half a cell of box is not leading.
+- Measured on `Xvfb`: the card's menu went 190 → 213.53 px wide and 108.65 → 130.38 px tall, the label 1 → 2 cells in; its tests now derive the width from the labels instead of spelling 11 and 17.
+
 ## 2026-12-05 — the first row was the invisible tab's (`B89`)
 
 - With one tab there is no bar (`bar_h` is `0`), but `Layout::build` still made a slot per tab at `[x, -bar, w, ch]` — with `bar = 0` that is exactly the first grid row. The painter already skipped the bar with one tab; the hit test did not, so the first line answered as `Hit::Tab(0)`.
