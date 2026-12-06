@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # quality-check.sh — the quality ruler: formatting, lints and tests.
 #
 # It is the same command in the pre-commit and in CI, on purpose: if the hook and

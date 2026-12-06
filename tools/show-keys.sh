@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # show-keys.sh — run the witness: what the window system hands to a key press.
 #
 # It is a crate of its own (tools/show-keys) on purpose, and it depends on

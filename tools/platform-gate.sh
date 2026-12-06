@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # platform-gate.sh — the seam: the operating system is named in one place.
 #
 # `crates/app/src/platform/` is the only module allowed to name a system: the

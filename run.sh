@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # run.sh — runs this checkout, not the installed `tortty`.
 #
 # `tortty` in PATH is whatever `install.sh` put there, which is older than the

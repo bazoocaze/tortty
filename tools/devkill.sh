@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # devkill.sh — kills this repository's dev instance (and leftovers).
 #
 # Usage: tools/devkill.sh [--status]   (--status only reports, never kills)

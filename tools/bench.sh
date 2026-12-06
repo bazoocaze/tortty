@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # bench.sh — doom-fire measurement ladder, on both grids.
 #
 # Measures the fixed generator (`tools/doomfire.py`, byte for byte) running inside

@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # pre-commit: blocks a commit with red fmt/clippy/test.
 #
 # Install once with:  git config core.hooksPath .githooks

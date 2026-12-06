@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # targets-check.sh — the package name has two authors, and they must agree.
 #
 # tools/targets.sh names the tarball when it is built (keyed by rustc target);

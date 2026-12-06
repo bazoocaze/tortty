@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # devrun.sh — starts the tortty Rust development instance (PID file).
 #
 # Why a PID file and not `pkill -f tortty`: the caller's command line

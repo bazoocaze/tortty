@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Automatic rendering verification: opens the window on an isolated display
 # (Xvfb), draws known content, captures and **compares** — with no window on the
 # working session and no human eye on the result.

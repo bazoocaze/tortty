@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # targets.sh — the one table that turns a machine into the name on the package.
 #
 # The name on the tarball is read by whoever installs, not by the compiler. A rustc

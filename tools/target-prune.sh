@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # target-prune.sh — the disk cargo never gives back.
 #
 # The version is part of the artifact identity hash, so the build that follows a
