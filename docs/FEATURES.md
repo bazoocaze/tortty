@@ -265,7 +265,10 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
 - A picture the GPU side cannot turn into a texture — one that does not decode,
   or one wider or taller than the adapter's texture limit — is refused **with a
   notice**, and refused **once**: the failure is kept by `(id, version, frame)`
-  instead of being decoded again on every frame.
+  instead of being decoded again on every frame. The notice names the **failure**
+  — `the picture did not decode (broken PNG)` — and not the id: the id names the
+  picture for the program and says nothing the owner can act on, so a burst of
+  fifty broken pictures is one box with `(×50)` and the id goes to the log.
 - iTerm2's inline image (`OSC 1337;File=…:base64`, what `imgcat` sends): the
   bytes are placed on the cursor cell through the same direct transmission, with
   `width`/`height` in cells, in `px`, in `%` of the grid or `auto`, and **the

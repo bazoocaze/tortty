@@ -65,7 +65,7 @@ line is the same four columns, so `cut`, `awk` and `grep` work without a parser:
   lines from it would hide them from that person. A `toast` line takes the level
   of the box it describes — a warning on screen is a warning in the file.
 - **The area** is one word: `app`, `socket`, `config`, `font`, `gpu`, `toast`,
-  `sync`, `view`, `dump`, `prof`, `osc`, `clip`. A tab-scoped event says its tab
+  `image`, `sync`, `view`, `dump`, `prof`, `osc`, `clip`. A tab-scoped event says its tab
   in the message (`sync  tab 2 CSI ?2026 begin …`), because the tab is a subject
   and not a kind
   of event.

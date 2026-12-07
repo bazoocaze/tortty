@@ -3,6 +3,11 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-06 — a refused picture is said by its failure, not by its id
+
+- The notice carried the wire's id (`image 7: the picture did not decode`), so fifty broken pictures were fifty texts and fifty boxes of 10 s — eight minutes of screen spent hiding whatever came next, and the `(×N)` collapse never fired.
+- `refuse_image` now says only the failure, in terms the owner can act on — `the picture did not decode (broken PNG)`, `raw data shorter than its size` — and the id goes to the log, area `image`. The format is the class, so the collapse counts the burst: on `Xvfb`, four iTerm images, two of them on screen, came out as one box, `Image refused (x2)`.
+
 ## 2026-12-06 — the tab the eye lands on is a visit
 
 - Two paths changed what is in front without acknowledging it: `close_tab_at` moved `active` onto the neighbour, and `drop_empty_workspace` handed the slot to the workspace that followed. A badge on that tab stayed, and the derived card then read yellow over a tab the user was looking at.

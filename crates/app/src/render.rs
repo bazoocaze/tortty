@@ -1769,7 +1769,7 @@ impl Renderer {
         }
         let (br, bgc, bb) = self.bg;
         let Some((w, h, rgba)) = compose(img, [br, bgc, bb]) else {
-            return self.refuse_image(img, "the picture did not decode");
+            return self.refuse_image(img, &undecoded(img.format));
         };
         // `create_texture` above the adapter's limit is a validation error, and
         // `wgpu`'s default handler panics on one: the picture is refused instead
@@ -1846,7 +1846,17 @@ impl Renderer {
     /// bytes are not decoded again on the next frame.
     fn refuse_image(&mut self, img: &tortty_core::graphics::Image, why: &str) -> bool {
         self.img_bad.insert(img.id, (img.version, img.current()));
-        self.img_refused.push(format!("image {}: {why}", img.id));
+        // the id names the picture for the program, not for the owner: 50 broken
+        // pictures with distinct ids would be 50 toasts, and "image 7" answers
+        // nothing they can act on. The reason is the whole message, so the box
+        // collapses into `(xN)` (`B8`), and the id goes where a program's author
+        // looks for it
+        crate::log::line(
+            crate::log::Level::Info,
+            "image",
+            &format!("id={} refused: {why}", img.id),
+        );
+        self.img_refused.push(why.to_string());
         false
     }
 
@@ -2625,6 +2635,19 @@ fn compose(img: &tortty_core::graphics::Image, background: [u8; 3]) -> Option<(u
     } else {
         None
     }
+}
+
+/// Why a picture did not become pixels, in the terms the owner can act on: the
+/// format is that term, and the id is not (see `refuse_image`). One text per
+/// class also means one box per class — the `(xN)` collapse counts the rest.
+fn undecoded(format: tortty_core::graphics::Format) -> String {
+    use tortty_core::graphics::Format;
+    let what = match format {
+        Format::Png => "broken PNG",
+        Format::Sixel | Format::SixelAlpha => "a sixel whose walk does not finish",
+        Format::Rgb | Format::Rgba => "raw data shorter than its size",
+    };
+    format!("the picture did not decode ({what})")
 }
 
 fn paint(
