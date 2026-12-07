@@ -3,6 +3,12 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-06 — a 16-bit PNG was drawn as its own corner
+
+- `pi` showed a screenshot inside tortty as its top-left quarter, striped blue: `decode_png` read every PNG as RGBA8, and 16-bit RGBA hands two bytes per sample. It was 352x356, 16-bit.
+- `normalize_to_color8` now carries `STRIP_16` and `EXPAND` (`crates/app/src/img.rs`), so a 16-bit sample, a palette and a 1/2/4-bit gray arrive at eight bits; a table test pins each shape.
+- The two holes it exposed: `s=`/`v=` beat the IHDR, storing one size and decoding another, and only sixel had a pixel cap. The header wins now, the cap is 8.5 M px for every protocol, and a picture the GPU cannot take is refused with a notice, once per `(id, version, frame)`.
+
 ## 2026-12-06 — the menu gutter is cells, on both axes
 
 - `MENU_GUTTER` was a `usize` for the sides only, and `render.rs` drew the label at `x + cw` — one cell, hardcoded. A wider gutter therefore widened the box on the right and moved nothing: 4 cells looked like 1 on the left.
