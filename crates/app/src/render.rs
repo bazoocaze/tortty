@@ -174,6 +174,14 @@ pub struct Renderer {
     img_below: usize,
     /// Texture per image (id → bind group). The bind group keeps the texture alive.
     img_cache: HashMap<u32, ImgTex>,
+    /// Images that could not be turned into a texture, with the `(version,
+    /// frame)` that failed: without it the app would decode the same broken
+    /// picture on every frame. `img_cache` has the same key and holds nothing.
+    img_bad: HashMap<u32, (u64, u32)>,
+    /// What the app tells the owner, in a toast, about the pictures it could not
+    /// draw: the core speaks for what it refuses on the wire, this speaks for
+    /// what the GPU side refuses after that.
+    img_refused: Vec<String>,
     /// Combining marks of the cell `draw_cell` is painting (`M-U`), and how many.
     cur_marks: [char; tortty_core::grid::MAX_MARKS],
     n_marks: usize,
@@ -563,6 +571,8 @@ impl Renderer {
             img_layout,
             img_sampler,
             img_cache: HashMap::new(),
+            img_bad: HashMap::new(),
+            img_refused: Vec::new(),
             cur_marks: ['\0'; tortty_core::grid::MAX_MARKS],
             n_marks: 0,
             cur_cluster: String::new(),
@@ -1536,8 +1546,11 @@ impl Renderer {
             ));
         }
         self.placeholder_cells(f, (cw, chh), &mut quads);
-        // images the app deleted do not need a live texture
+        // images the app deleted do not need a live texture, nor a record of why
+        // they were not drawn
         self.img_cache
+            .retain(|id, _| term.graphics.images().contains_key(id));
+        self.img_bad
             .retain(|id, _| term.graphics.images().contains_key(id));
         self.img_ids = quads.iter().map(|(id, _)| *id).collect();
         self.img_instances = quads.into_iter().map(|(_, i)| i).collect();
@@ -1734,7 +1747,19 @@ impl Renderer {
 
     /// Uploads the image texture if it is not in the cache yet (or if the app
     /// resent it with the same id and the version changed).
+    ///
+    /// A picture that cannot become a texture is remembered by `(version,
+    /// frame)` and said once in `img_refused`: retrying it every frame costs the
+    /// decode again, and saying nothing leaves a hole in the screen with no
+    /// explanation.
     fn ensure_texture(&mut self, img: &tortty_core::graphics::Image) -> bool {
+        if self
+            .img_bad
+            .get(&img.id)
+            .is_some_and(|bad| *bad == (img.version, img.current()))
+        {
+            return false;
+        }
         if self
             .img_cache
             .get(&img.id)
@@ -1744,8 +1769,14 @@ impl Renderer {
         }
         let (br, bgc, bb) = self.bg;
         let Some((w, h, rgba)) = compose(img, [br, bgc, bb]) else {
-            return false;
+            return self.refuse_image(img, "the picture did not decode");
         };
+        // `create_texture` above the adapter's limit is a validation error, and
+        // `wgpu`'s default handler panics on one: the picture is refused instead
+        let max = self.device.limits().max_texture_dimension_2d;
+        if w > max || h > max {
+            return self.refuse_image(img, &format!("{w}x{h} is above what this GPU takes"));
+        }
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("img"),
             size: wgpu::Extent3d {
@@ -1810,6 +1841,22 @@ impl Renderer {
     /// One cursor, two owners: whoever owns it (the program, or copy-mode
     /// while the mode lasts) resolved the cell into `chrome::Cursor`, and this
     /// only turns it into ink. Which owner it is does not reach here.
+    /// Remembers a picture that cannot be drawn and says why once, in
+    /// `img_refused`. The `(version, frame)` is what makes it once: the same
+    /// bytes are not decoded again on the next frame.
+    fn refuse_image(&mut self, img: &tortty_core::graphics::Image, why: &str) -> bool {
+        self.img_bad.insert(img.id, (img.version, img.current()));
+        self.img_refused.push(format!("image {}: {why}", img.id));
+        false
+    }
+
+    /// What the GPU side refused to draw since the last call. The app turns each
+    /// into a toast: with no notice a picture that does not decode is a hole in
+    /// the screen that reads as a broken terminal.
+    pub fn take_refused(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.img_refused)
+    }
+
     fn build_cursor(&mut self, frame: &Frame<'_>) {
         let Some(cursor) = frame.cursor else { return };
         if !frame.blink.cursor {
@@ -2628,7 +2675,8 @@ fn paint(
 }
 
 /// One rectangle's bytes → RGBA8. `f=100` carries its own size in the PNG header,
-/// so `width`/`height` are only a hint for it.
+/// so `width`/`height` are only a hint for it — the core reads the same header,
+/// and the two agreeing is what keeps a picture from being drawn as its corner.
 fn decode_pixels(
     format: tortty_core::graphics::Format,
     data: &[u8],
@@ -2637,14 +2685,10 @@ fn decode_pixels(
     background: [u8; 3],
 ) -> Option<(u32, u32, Vec<u8>)> {
     use tortty_core::graphics::Format;
-    if format == Format::Png {
-        return decode_png(data);
-    }
-    if width == 0 || height == 0 {
-        return None;
-    }
     let (w, h) = (width as usize, height as usize);
     match format {
+        Format::Png => decode_png(data),
+        _ if width == 0 || height == 0 => None,
         Format::Rgba => {
             let need = w * h * 4;
             (data.len() >= need).then(|| (width, height, data[..need].to_vec()))
@@ -2660,7 +2704,6 @@ fn decode_pixels(
             }
             Some((width, height, out))
         },
-        Format::Png => decode_png(data),
         // `P2=0` draws the terminal's own background behind the picture;
         // `P2=1` leaves it transparent, so the text behind shows through
         Format::Sixel => sixel(data, Some(background), width, height),

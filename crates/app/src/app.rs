@@ -3431,6 +3431,16 @@ impl App {
                 crate::render::FrameOutcome::Skipped => false,
             }
         };
+        // a picture the GPU side could not draw is said here, the same way the
+        // core says what it refuses on the wire: the alternative is a hole in the
+        // screen with no explanation
+        let refused = self
+            .renderer
+            .as_mut()
+            .map_or_else(Vec::new, crate::render::Renderer::take_refused);
+        for msg in refused {
+            self.toast("Image refused", &msg, Severity::Err);
+        }
         // damage consumed **only** when the frame was actually presented: a
         // skipped frame (occlusion/timeout) must not clear the mark, otherwise
         // the dirty line stays stale on screen forever (A17/G17)
