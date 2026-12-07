@@ -4006,6 +4006,9 @@ impl App {
         }
         let return_to = self.tabs[i].return_to;
         let was_active = i == self.active;
+        // the identity of the tab in front **before** the removal: the view may
+        // land on another one, and landing is a visit (`select_tab`'s rule)
+        let before = self.tabs[self.active].id;
         // the viewer's temp dies with the tab (`B81`): the file exists exactly
         // while a tab may still read it
         if let Some(path) = self.tabs[i].temp.take() {
@@ -4033,6 +4036,11 @@ impl App {
             }
         }
         self.active = self.active.min(self.tabs.len() - 1);
+        // only a tab the eye actually landed on is visited: closing a neighbour
+        // of the tab in front must not acknowledge a badge the user never saw
+        if self.tabs[self.active].id != before {
+            self.visit_active();
+        }
         if let Some(w) = self.window.as_ref() {
             let s = w.inner_size();
             self.apply_size(s.width, s.height);
@@ -4676,6 +4684,9 @@ impl App {
         let new = self.parked.remove(slot);
         new.into_current(self);
         self.ws_idx = slot;
+        // the workspace that takes the slot is in front, so its tab is being
+        // looked at — the same rule `select_workspace` follows
+        self.visit_active();
         self.after_ws_change();
     }
 

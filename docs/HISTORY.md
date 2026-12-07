@@ -3,6 +3,11 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-06 — the tab the eye lands on is a visit
+
+- Two paths changed what is in front without acknowledging it: `close_tab_at` moved `active` onto the neighbour, and `drop_empty_workspace` handed the slot to the workspace that followed. A badge on that tab stayed, and the derived card then read yellow over a tab the user was looking at.
+- `close_tab_at` compares the tab's `id` before and after the removal and visits only when the eye really landed elsewhere — closing a neighbour must not acknowledge a badge nobody saw. `drop_empty_workspace` visits the tab it brings to the front, as `select_workspace` already did. Measured on `Xvfb`: `tabs_alert` `[true, false]` → one `Ctrl+Shift+W` → `[true]` for 800 ms, `[false]` after, and `cards_alert` never comes back.
+
 ## 2026-12-06 — the workspace card is read from the bell, not remembered
 
 - The owner reported the asymmetry: a BEL in a hidden tab of the **workspace in front** left the tab's bell but never the card. `card_alert` was an event — set at arrival only when the workspace was parked, cleared on entry whatever tab was visited — so it also wore yellow over a workspace with nothing pending after a `Super+N` move.
