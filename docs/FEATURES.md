@@ -189,8 +189,12 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   the protocol's rule*: temp dir plus `tty-graphics-protocol` in the path,
   otherwise read but kept — the path comes from the child; POSIX shared
   memory under `/dev/shm` — the app loads it, the core never touches
-  the filesystem), `f=24/32/100` (PNG decoded in the app), `o=z`, `s=`/`v=`,
-  `c=`/`r=`, `X=`/`Y=`, `C=1`, `q=`, and the **source crop** `x=`/`y=`/`w=`/`h=`
+  the filesystem), `f=24/32/100` (PNG decoded in the app at whatever depth it
+  carries — a 16-bit sample, a palette and a 1/2/4-bit gray all arrive as eight
+  bits per sample, and its size is the one in its own header), `o=z`, `s=`/`v=`
+  (the size of `f=24`/`f=32`; a PNG carries its own, and the two are ignored
+  beside it as the protocol says), `c=`/`r=`, `X=`/`Y=`, `C=1`, `q=`, and the
+  **source crop** `x=`/`y=`/`w=`/`h=`
   (the rectangle of the picture to show, which is the texture `uv`; the cells
   follow it when `c=`/`r=` are absent, and a rectangle that leaves the image
   answers `EINVAL:crop outside the image` instead of being clamped), the
@@ -254,6 +258,14 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   the screen, what `chafa --size` can be forced to do) is cut to the cells there
   are, and its source rectangle with it: the part that fits is drawn, in
   proportion, and the placement never claims rows or columns beyond the grid.
+- A picture above **8.5 M px** is refused before it is stored, and the ceiling is
+  the same for every protocol: the bytes say nothing about what they expand to,
+  and the app decodes the picture into `w × h × 4` before a pixel is drawn
+  (`EINVAL:pixels` on a transmission, a notice for `OSC 1337`).
+- A picture the GPU side cannot turn into a texture — one that does not decode,
+  or one wider or taller than the adapter's texture limit — is refused **with a
+  notice**, and refused **once**: the failure is kept by `(id, version, frame)`
+  instead of being decoded again on every frame.
 - iTerm2's inline image (`OSC 1337;File=…:base64`, what `imgcat` sends): the
   bytes are placed on the cursor cell through the same direct transmission, with
   `width`/`height` in cells, in `px`, in `%` of the grid or `auto`, and **the
