@@ -514,31 +514,14 @@ pub fn primary_set(board: &mut arboard::Clipboard, text: &str) -> bool {
 }
 
 /// A path quoted for the shell the child runs, which is what a dropped file
-/// becomes.
-///
-/// Two rules: a path made only of characters the shell does not touch goes out as
-/// it is (the common case, readable), everything else is wrapped in single quotes
-/// with the embedded `'` closed and escaped (`'\''`) — the one form that survives
-/// `$`, spaces, quotes and newlines without a second interpretation.
-#[must_use]
-pub fn shell_quote(path: &str) -> String {
-    fn safe(c: char) -> bool {
-        c.is_ascii_alphanumeric() || "/._-+=@,:".contains(c)
-    }
-    if !path.is_empty() && path.chars().all(safe) {
-        return path.to_string();
-    }
-    let mut out = String::with_capacity(path.len() + 2);
-    out.push('\'');
-    for c in path.chars() {
-        if c == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(c);
-        }
-    }
-    out.push('\'');
-    out
+/// becomes. The rule is [`tortty_core::quote::posix`]: a POSIX shell is the one
+/// this target opens, and the rule lives in the core so it is compiled and tested
+/// on every target — this half is the seam saying *which* dialect.
+// no `#[must_use]`: `Result` already is one
+#[allow(clippy::unnecessary_wraps)] // the seam's shape: a POSIX shell can always
+                                    // quote, and the app keeps one path for both
+pub fn shell_quote(path: &str) -> Result<String, &'static str> {
+    Ok(tortty_core::quote::posix(path))
 }
 
 /// What the child runs when nothing is configured and `$SHELL` is empty or dead.
@@ -616,24 +599,6 @@ mod checks_platform {
         let mut buf = [0u8; 6];
         server.read_exact(&mut buf).expect("read");
         assert_eq!(&buf, b"hello\n");
-    }
-
-    #[test]
-    fn the_quoted_path_survives_the_shell() {
-        // the common case stays readable: nothing to quote
-        assert_eq!(shell_quote("/tmp/a.txt"), "/tmp/a.txt");
-        assert_eq!(
-            shell_quote("/home/user/x-1_2.tar.gz"),
-            "/home/user/x-1_2.tar.gz"
-        );
-        // a space, a `$` and a quote are the shell's, not ours
-        assert_eq!(shell_quote("/tmp/a b.txt"), "'/tmp/a b.txt'");
-        assert_eq!(shell_quote("/tmp/$HOME"), "'/tmp/$HOME'");
-        assert_eq!(shell_quote("/tmp/it's"), "'/tmp/it'\\''s'");
-        // a newline cannot break the line it lands in
-        assert_eq!(shell_quote("/tmp/a\nb"), "'/tmp/a\nb'");
-        // nothing is not a path worth pasting
-        assert_eq!(shell_quote(""), "''");
     }
 
     #[test]

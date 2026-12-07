@@ -2725,7 +2725,15 @@ impl App {
     /// terminal does not know what is running, and a program that is not a shell
     /// still gets a path it can read.
     fn drop_path(&mut self, path: &std::path::Path) {
-        let txt = platform::shell_quote(&path.to_string_lossy());
+        // the seam answers with the reason it has no word for the path (`B91`):
+        // pasting something else would run a command the owner did not name
+        let txt = match platform::shell_quote(&path.to_string_lossy()) {
+            Ok(q) => q,
+            Err(why) => {
+                self.toast("Drop refused", why, Severity::Err);
+                return;
+            },
+        };
         self.blink_reset();
         self.tabs[self.active].view_off = 0;
         self.write_paste(&txt);
@@ -4771,11 +4779,14 @@ impl App {
             let _ = std::fs::create_dir_all(dir);
         }
         let editor = platform::editor();
-        let cmd = format!(
-            "{} {}",
-            editor,
-            platform::shell_quote(&path.to_string_lossy())
-        );
+        let quoted = match platform::shell_quote(&path.to_string_lossy()) {
+            Ok(q) => q,
+            Err(why) => {
+                self.toast("Editor", why, Severity::Err);
+                return;
+            },
+        };
+        let cmd = format!("{editor} {quoted}");
         // the origin is read before the call: `new_tab` makes the new one active
         let origin = self.tabs[self.active].id;
         self.new_tab(&NewTab {
@@ -4795,15 +4806,20 @@ impl App {
             "tortty-view-{}-{name}",
             VIEW_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        // the word is decided before the file exists: a path the shell has no
+        // answer for must not leave a temp file behind (`B91`)
+        let quoted = match platform::shell_quote(&path.to_string_lossy()) {
+            Ok(q) => q,
+            Err(why) => {
+                self.toast("Viewer", why, Severity::Err);
+                return;
+            },
+        };
         if std::fs::write(&path, bytes).is_err() {
             self.toast("Viewer", "could not write the temp file", Severity::Err);
             return;
         }
-        let cmd = format!(
-            "{} {}",
-            pager.cmd,
-            platform::shell_quote(&path.to_string_lossy())
-        );
+        let cmd = format!("{} {quoted}", pager.cmd);
         // the origin is read before the call: `new_tab` makes the new one active
         let origin = self.tabs[self.active].id;
         let before = self.tabs.len();

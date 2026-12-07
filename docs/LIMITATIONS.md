@@ -100,9 +100,13 @@ with the reason, one line each, and the analysis is in
 - **LIM9 · The child's last words are not printed.** Closing the pty is
   `ClosePseudoConsole`, and a Unix signal has no equivalent — the farewell a program
   writes on `SIGHUP` never reaches the screen.
-- **LIM10 · A filename carrying `%`, `^`, `&` or `|` is out of reach.** `shell_quote`
-  wraps a path for `CreateProcess` but does not escape `cmd.exe` metacharacters
-  (`B91`).
+- **LIM10 · A filename carrying a pair of `%` cannot be dropped.** At a `cmd.exe`
+  prompt `%name%` is an expansion and a caret does not escape it, so a path with
+  two `%` is refused with a notice instead of being typed — and under
+  `setlocal enabledelayedexpansion` a pair of `!` would join it, a switch the
+  terminal cannot see from the prompt. Everything else a Windows filename allows
+  survives the quotes the drop carries: `&`, `|`, `<`, `>`, `^` and `(` are
+  literal between them.
 - **LIM11 · A console window opens with the terminal** and covers part of the grid:
   the executable is console-subsystem, so `--selftest`, `--version` and the `GPU:`
   line exist — the very output used to validate the port — and the console comes

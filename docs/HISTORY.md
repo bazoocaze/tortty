@@ -3,6 +3,12 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-07 — the Windows word is quoted, not escaped (`B91`)
+
+- `platform/windows.rs::shell_quote` wrapped a path for `CreateProcess` and left `cmd.exe`'s parsing alone: `(` and `)` went out bare, where the prompt reads them as metacharacters, and a `%name%` was typed in as an expansion. It only compiled on Windows: nothing of it was under test.
+- The rule now lives in the core (`quote::posix`, `quote::cmd`) and the seam picks the dialect. `cmd` answers `Err` with the reason for a path with two `%`, so the drop, the editor and the viewer say it in a notice instead of running something else.
+- Tests: the moved POSIX cases plus the `cmd` ones — `&`, `^`, parentheses, trailing backslash runs, one `%` literal, a pair refused.
+
 ## 2026-12-07 — the menu row under the pointer is the buttons' step (`B82`)
 
 - The menu ignored the pointer until the click: `menu()` filled a row only when the arrow keys set `hover`, with the accent at 22% — a highlight, not the buttons' body.

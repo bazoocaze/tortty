@@ -19,6 +19,7 @@ pub mod notif;
 pub mod notify99;
 pub mod placeholder;
 pub mod prompt;
+pub mod quote;
 pub mod search;
 pub mod select;
 pub mod sixel;

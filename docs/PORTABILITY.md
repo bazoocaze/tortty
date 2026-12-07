@@ -142,9 +142,10 @@ severity. None of them is architectural.
    (Linux: `$XDG_RUNTIME_DIR` or `/tmp`; Windows `%LOCALAPPDATA%\Temp`, macOS
    `$TMPDIR`).
 3. **The shell** is `platform::default_shell()` (Linux: `/bin/bash` then `/bin/sh`)
-   and `platform::shell_quote` quotes what the child receives; on Windows the shell
-   is `$COMSPEC` (`cmd.exe`), `--cmd` needs `cmd /c`, and quoting is another
-   function. `portable-pty` already abstracts the spawn.
+   and `platform::shell_quote` quotes what the child receives — the rule is the
+   core's, one dialect per target (`quote::posix` here, `quote::cmd` where the
+   shell is `$COMSPEC`, i.e. `cmd.exe`, and `--cmd` needs `cmd /c`).
+   `portable-pty` already abstracts the spawn.
 4. **Font scan**: `fontdb` covers each system's font directories, and the
    per-OS template names the family (or the fallback list) for that system:
    `Menlo` on macOS, `Cascadia Mono, Consolas` on Windows. What is still

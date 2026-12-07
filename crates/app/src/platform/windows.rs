@@ -320,34 +320,15 @@ pub fn primary_set(board: &mut arboard::Clipboard, text: &str) -> bool {
 
 /// A path quoted for the shell the child runs, which is `cmd.exe` by default.
 ///
-/// The rule for what `CreateProcess` parses: wrap in double quotes, backslash-escape
-/// the quotes inside, and double a trailing backslash so it cannot escape the
-/// closing quote. `cmd.exe` metacharacters (`%`, `^`, `&`, `|`) are **not** escaped
-/// — a documented limit: the child reads its command line through `cmd`, and a
-/// filename carrying one of those is out of reach until the shell invocation is
-/// rewritten.
-#[must_use]
-pub fn shell_quote(path: &str) -> String {
-    fn safe(c: char) -> bool {
-        c.is_ascii_alphanumeric() || "\\/._-+=@,:()".contains(c)
-    }
-    if !path.is_empty() && path.chars().all(safe) {
-        return path.to_string();
-    }
-    let mut out = String::with_capacity(path.len() + 2);
-    out.push('"');
-    for c in path.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            _ => out.push(c),
-        }
-    }
-    // a trailing backslash would escape the closing quote
-    if out.ends_with('\\') {
-        out.push('\\');
-    }
-    out.push('"');
-    out
+/// The rule is [`tortty_core::quote::cmd`]: double quotes for what `cmd` would
+/// otherwise split on, and a refusal for the one thing it will not give up — a
+/// path with a pair of `%` is an expansion the terminal cannot escape, so the
+/// caller says so instead of typing something else. The rule lives in the core
+/// because this module only compiles on Windows, and a rule nobody can test on
+/// the machine it is written on is a rule nobody has tested.
+// no `#[must_use]`: `Result` already is one
+pub fn shell_quote(path: &str) -> Result<String, &'static str> {
+    tortty_core::quote::cmd(path)
 }
 
 /// `%COMSPEC%` (normally `cmd.exe`). PowerShell is a configuration choice, not the
