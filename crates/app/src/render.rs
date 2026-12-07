@@ -2830,7 +2830,8 @@ pub struct Blink {
 pub struct TabInfo {
     pub title: String,
     pub ativa: bool,
-    /// Recent BELL: the label gets a highlight for ~800 ms (I13).
+    /// A BELL nobody acknowledged (`I13`): the badge on the label until the tab
+    /// is visited, or the 800 ms highlight when it was watched.
     pub alert: bool,
     /// Progress the program reports about itself (`OSC 9;4`): a bar on the
     /// bottom edge of the tab, under `progress_show = bar`.

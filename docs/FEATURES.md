@@ -365,8 +365,9 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   `error`, `idle`), the shell's `133;D` when the command ran long
   (`shell_notify_secs`), and the BEL under `bell visual`. The foreground tab wears the
   **bell** in front of its label (two cells, from the emoji atlas when the font
-  has a colour one, tinted with the label otherwise); the workspace card turns
-  yellow when the tab is in another workspace, and the window asks for urgency
+  has a colour one, tinted with the label otherwise); the workspace card is
+  yellow while that workspace holds a bell that waits — until **that** tab is
+  visited, the one in front included — and the window asks for urgency
   only when it is not focused. The lifetime comes from **where the user is**, not
   from who sent it: watching the tab, the bell shows 800 ms and goes; elsewhere it
   stays until the tab is visited (and a visit is the only acknowledgement — a key

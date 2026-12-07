@@ -3,6 +3,11 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-06 — the workspace card is read from the bell, not remembered
+
+- The owner reported the asymmetry: a BEL in a hidden tab of the **workspace in front** left the tab's bell but never the card. `card_alert` was an event — set at arrival only when the workspace was parked, cleared on entry whatever tab was visited — so it also wore yellow over a workspace with nothing pending after a `Super+N` move.
+- The flag is gone from `App`, `Workspace` and `PumpOut`: `card_alert(&tabs)` reads the marks, so the card says "this workspace holds a bell that waits" — wherever the notification arrived, until that very tab is visited. An echo (`Fading`, 800 ms) never lights it. Test: `the_card_is_read_from_the_marks_of_the_tabs`.
+
 ## 2026-12-06 — a 16-bit PNG was drawn as its own corner
 
 - `pi` showed a screenshot inside tortty as its top-left quarter, striped blue: `decode_png` read every PNG as RGBA8, and 16-bit RGBA hands two bytes per sample. It was 352x356, 16-bit.

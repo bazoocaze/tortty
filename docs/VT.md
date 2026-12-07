@@ -259,7 +259,8 @@ nothing depends on what the record said before:
   `idle` draw no bar — a finished command has nothing left to show, and the news
   is the notification.
 - **Asking for you** is a notification, the same one `OSC 9` raises: the bell in
-  front of the tab's label, the workspace card in yellow and the window's urgency.
+  front of the tab's label, the workspace card in yellow while that card's
+  workspace holds the waiting bell, and the window's urgency.
   Where the user is decides the lifetime, not the sender: watching the tab, the
   bell shows 800 ms and goes; elsewhere it stays until the tab is visited. The
   text is not pushed — it lands in the tab's notification list (last eight, one

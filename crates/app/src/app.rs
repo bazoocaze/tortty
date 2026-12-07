@@ -58,15 +58,11 @@ pub enum UserEvent {
     Debug(String, Sender<String>),
 }
 
-/// Transient notice from the terminal itself (I12): "config: 3 errors — ...".
-/// What a tab's `pump` asks the app to do: toast (foreground tab only),
-/// window urgency and audible beeps. Executed by the caller so the tab logic
-/// stays borrow-free.
+/// What a tab's `pump` asks the app to do: window urgency and audible beeps
+/// (a toast is the caller's decision — a parked tab keeps its news to itself).
+/// Executed by the caller so the tab logic stays borrow-free.
 #[derive(Default)]
 struct PumpOut {
-    /// A notification arrived for a tab in another workspace (`B8`): the card of
-    /// that workspace keeps the signal until someone enters it.
-    card_alert: bool,
     /// The window does not have the focus: the only case where the app asks the
     /// window manager for attention.
     urgency: bool,
@@ -79,8 +75,6 @@ struct PumpOut {
 struct Presence {
     /// This tab is the one on screen.
     tab_visible: bool,
-    /// Its workspace is the one on screen.
-    ws_visible: bool,
     window_focused: bool,
 }
 
@@ -570,9 +564,6 @@ impl Tab {
             return;
         }
         self.mark = Mark::UntilVisit;
-        if !presence.ws_visible {
-            out.card_alert = true;
-        }
         if !presence.window_focused {
             out.urgency = true;
         }
@@ -623,9 +614,6 @@ struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
     name: String,
-    /// A tab here notified while the workspace was parked (`B8`): the card says
-    /// so until the workspace is entered.
-    card_alert: bool,
 }
 
 impl Workspace {
@@ -635,7 +623,6 @@ impl Workspace {
             tabs: std::mem::take(&mut app.tabs),
             active: app.active,
             name: std::mem::take(&mut app.ws_name),
-            card_alert: std::mem::take(&mut app.card_alert),
         }
     }
 
@@ -644,8 +631,15 @@ impl Workspace {
         app.tabs = self.tabs;
         app.active = self.active.min(app.tabs.len().saturating_sub(1));
         app.ws_name = self.name;
-        app.card_alert = self.card_alert;
     }
+}
+
+/// Does this set of tabs hold a notification nobody looked at? The workspace
+/// card says exactly that (`B8`), read from the marks instead of remembered: a
+/// tab that notified while it was watched echoes for `FLASH_DUR` and never
+/// reaches `UntilVisit`, so "I was looking" does not light the card.
+fn card_alert<'a>(tabs: impl IntoIterator<Item = &'a Tab>) -> bool {
+    tabs.into_iter().any(|t| t.mark == Mark::UntilVisit)
 }
 
 /// Parks the workspace being left at the logical position it occupied and
@@ -714,11 +708,11 @@ pub struct App {
     /// here: it **is** `tabs`/`active`. Invariant: `parked.len() + 1 ==
     /// ws_count()`, with the logical indices in order (the one in front falls
     /// in the middle).
+    /// The tab's mark is the whole state of a notification: the workspace's card
+    /// is not stored anywhere, it is read from the marks of its tabs (`wscards`)
+    /// — a flag would have to be born and die in the right moments, and the card
+    /// was wrong in both directions for it.
     parked: Vec<Workspace>,
-    /// A tab of the workspace in front notified while it was out of sight
-    /// (`B8`): the card stays alert until the workspace is entered, even after
-    /// the tab that notified was visited — the card is the workspace's signal.
-    card_alert: bool,
     /// Does the window have the focus? A notification is only allowed to ask the
     /// window manager for attention when the answer is no, and a tab on screen is
     /// only "watched" when the window is focused.
@@ -910,7 +904,6 @@ impl App {
             card_frac: 0.0,
             card_walk: None,
             card_walk_dir: 1,
-            card_alert: false,
             restore: None,
             owner: None,
             wheel_pair: None,
@@ -1087,7 +1080,7 @@ impl App {
                     name: editing.unwrap_or_else(|| self.ws_name.clone()),
                     title: self.shown_title(&self.tabs[self.active]),
                     ativa: true,
-                    alert: self.card_alert,
+                    alert: card_alert(&self.tabs),
                     progress: self.tabs[self.active].term.progress,
                     hover: self.chrome_hover == crate::chrome::Hit::Card(i),
                 });
@@ -1098,7 +1091,7 @@ impl App {
                     name: editing.unwrap_or_else(|| w.name.clone()),
                     title: self.shown_title(&w.tabs[w.active]),
                     ativa: false,
-                    alert: w.card_alert,
+                    alert: card_alert(&w.tabs),
                     progress: w.tabs[w.active].term.progress,
                     hover: self.chrome_hover == crate::chrome::Hit::Card(i),
                 });
@@ -2846,7 +2839,6 @@ impl App {
                 // a parked tab is in a workspace nobody is looking at
                 let presence = Presence {
                     tab_visible: false,
-                    ws_visible: false,
                     window_focused: self.focused,
                 };
                 self.parked[s].tabs[j].pump(bell, presence, &mut pumped);
@@ -2855,9 +2847,6 @@ impl App {
                 }
                 if pumped.urgency {
                     self.urgency();
-                }
-                if pumped.card_alert {
-                    self.parked[s].card_alert = true;
                 }
                 // no toast: a parked tab must not write over the foreground
                 // `OSC 52` still lands: a remote copy in a parked tab copies
@@ -2946,7 +2935,6 @@ impl App {
             let bell = self.opts.cfg.bell;
             let presence = Presence {
                 tab_visible: i == self.active,
-                ws_visible: true,
                 window_focused: self.focused,
             };
             self.tabs[i].pump(bell, presence, &mut pumped);
@@ -2955,9 +2943,6 @@ impl App {
             }
             if pumped.urgency {
                 self.urgency();
-            }
-            if pumped.card_alert {
-                self.card_alert = true;
             }
             if i == self.active {
                 // the progress may have moved, and under `progress_show = title`
@@ -3639,8 +3624,9 @@ impl App {
                     // the list without looking at the screen
                     "cards_off": self.card_off,
                     "cards_visible": self.cards_visible(),
-                    // badges and card alerts (`B8`): the tab keeps its own and
-                    // the card is the workspace's, so a probe can tell them apart
+                    // badges and card alerts (`B8`): a tab keeps its own, and a
+                    // card is any tab of its workspace waiting — both are read
+                    // here so a probe can tell the two apart
                     "tabs_alert": self.tabs.iter().map(Tab::alert).collect::<Vec<_>>(),
                     "cards_alert": self.wscards().iter().map(|c| c.alert).collect::<Vec<_>>(),
                     "tabs_progress": self.tabs.iter()
@@ -4627,11 +4613,9 @@ impl App {
             .map(|(_, w)| w.expect("only the target slot stays empty"))
             .collect();
         new.into_current(self);
-        // entering clears the CARD and nothing else (`B8`): the tab that is now
-        // in front was visited and acknowledges its own badge, and every other
-        // tab keeps its own until somebody visits it — the card cannot speak for
-        // them
-        self.card_alert = false;
+        // entering acknowledges nothing but the tab that comes to the front:
+        // every other tab keeps its own mark, and the card is read from them, so
+        // a notification in a tab of this very workspace survives the entry
         self.visit_active();
         self.after_ws_change();
     }
@@ -6142,7 +6126,6 @@ mod tests {
             tabs: vec![Tab::new(10, 4)],
             active: 0,
             name: name.to_string(),
-            card_alert: false,
         }
     }
 
@@ -6152,7 +6135,6 @@ mod tests {
     fn presence_decides_the_lifetime_of_the_mark() {
         let watching = Presence {
             tab_visible: true,
-            ws_visible: true,
             window_focused: true,
         };
         let mut front = Tab::new(20, 5);
@@ -6163,12 +6145,11 @@ mod tests {
             matches!(front.mark, Mark::Fading(_)),
             "an echo, not a badge"
         );
-        assert!(!out.card_alert);
+        assert!(!card_alert([&front]), "what was watched does not light it");
         assert!(!out.urgency, "the window is focused");
 
         let elsewhere = Presence {
             tab_visible: false,
-            ws_visible: false,
             window_focused: false,
         };
         let mut back = Tab::new(20, 5);
@@ -6176,12 +6157,51 @@ mod tests {
         let mut out = PumpOut::default();
         back.pump(Bell::None, elsewhere, &mut out);
         assert_eq!(back.mark, Mark::UntilVisit, "waits for the visit");
-        assert!(out.card_alert, "the card is the workspace's signal");
         assert!(out.urgency, "and the window is not focused");
 
         // visited: the mark echoes once and goes
         back.visited(std::time::Instant::now());
         assert!(matches!(back.mark, Mark::Fading(_)));
+    }
+
+    /// The workspace card is not a remembered event: it is read from the marks
+    /// of the tabs, so it says the truth wherever the notification arrived and
+    /// whatever the order of the visits (`B8`).
+    #[test]
+    fn the_card_is_read_from_the_marks_of_the_tabs() {
+        let elsewhere = Presence {
+            tab_visible: false,
+            window_focused: true,
+        };
+        let mut quiet = Tab::new(20, 5);
+        let mut loud = Tab::new(20, 5);
+        loud.term.feed(b"\x1b]9;done\x07");
+        let mut out = PumpOut::default();
+        loud.pump(Bell::None, elsewhere, &mut out);
+
+        // a tab that notified with the workspace in front, out of sight: the
+        // case that used to leave the card silent for good
+        let other = Tab::new(20, 5);
+        assert!(!card_alert([&quiet, &other]));
+        assert!(
+            card_alert([&loud]),
+            "a mark that waits is what the card says"
+        );
+
+        // entering the workspace on another tab acknowledges only that tab
+        quiet.visited(std::time::Instant::now());
+        assert!(
+            card_alert([&quiet, &loud]),
+            "the card outlives the visit of a tab that was not the one"
+        );
+
+        // the notified tab itself: the mark echoes and the card goes with it
+        let mut after = Tab::new(20, 5);
+        after.term.feed(b"\x1b]9;done\x07");
+        let mut out = PumpOut::default();
+        after.pump(Bell::None, elsewhere, &mut out);
+        after.visited(std::time::Instant::now());
+        assert!(!card_alert([&after]));
     }
 
     /// `bell audible` is a sound and nothing else; `bell none` throws the BEL
@@ -6190,7 +6210,6 @@ mod tests {
     fn the_bell_is_a_notification_only_under_visual() {
         let watching = Presence {
             tab_visible: true,
-            ws_visible: true,
             window_focused: true,
         };
         let mut t = Tab::new(20, 5);
@@ -6252,7 +6271,6 @@ mod tests {
     fn a_reset_after_a_notification_still_pumps() {
         let watching = Presence {
             tab_visible: true,
-            ws_visible: true,
             window_focused: true,
         };
         let mut t = Tab::new(20, 5);
