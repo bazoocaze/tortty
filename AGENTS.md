@@ -107,6 +107,11 @@ per category, in order).
 - Commit message in English, concise, three lines maximum.
 - Commit is local; push only when the owner asks (`make-release.sh` pushes the tag, on request only).
 - File names and symbols (variable, field, etc) in English.
+- When talking to the owner, terms that the code and these docs already name stay
+  in English (`child`, `pty`, `scrollback`, `damage`, `hover`, `chrome`, `feed`,
+  `workspace`, `mark`). A translated name points at something the repository does
+  not contain: "picture" is the text `snapshot.rs` writes, "image" is a PNG or a
+  sixel, and one word for both erases the difference.
 - For what is already in Portuguese, the fix is on demand, during the edit, in
   the commit that already touches the file.
 - No `unsafe` in the core. In the app, only where the `wgpu`/`winit` API
