@@ -5,15 +5,16 @@ activity, title included, counted as whitespace-separated tokens.
 
 ## 2026-12-07 — the Windows word is quoted, not escaped (`B91`)
 
-- `platform/windows.rs::shell_quote` wrapped a path for `CreateProcess` and left `cmd.exe`'s parsing alone: `(` and `)` went out bare, where the prompt reads them as metacharacters, and a `%name%` was typed in as an expansion. It only compiled on Windows: nothing of it was under test.
-- The rule now lives in the core (`quote::posix`, `quote::cmd`) and the seam picks the dialect. `cmd` answers `Err` with the reason for a path with two `%`, so the drop, the editor and the viewer say it in a notice instead of running something else.
-- Tests: the moved POSIX cases plus the `cmd` ones — `&`, `^`, parentheses, trailing backslash runs, one `%` literal, a pair refused.
+- `platform/windows.rs::shell_quote` left `cmd.exe`'s parsing alone: `(` and `)` went out bare, where the prompt reads them as metacharacters, and a `%name%` was typed in as an expansion. It was not under test.
+- The rule lives in the core (`quote::posix`, `quote::cmd`) and the seam picks the dialect. `cmd` answers `Err` for a path with two `%`, so a refusal is said in a notice — and the word is decided before the temp file exists, so nothing leaks.
+- Tests: the POSIX cases plus the `cmd` ones — `&`, `^`, parentheses, one `%` literal, a pair refused, and a trailing backslash run doubled as a run, since the command line halves it.
 
 ## 2026-12-07 — the menu row under the pointer is the buttons' step (`B82`)
 
-- The menu ignored the pointer until the click: `menu()` filled a row only when the arrow keys set `hover`, with the accent at 22% — a highlight, not the buttons' body.
-- The row now takes the buttons' two steps: the surface one step off the grid, the row 14% further towards the ink, opaque, inset by the box's 1 px edge. `on_cursor_moved` gives `hover` the row under the pointer; the gutter clears it, and outside the box the arrows keep their pick, which `Enter` runs.
-- On `Xvfb` the sweep lights 2940 px in a 144x22 band, `0x383838` over the surface `0x1e1e1e`; disabled rows and the gutter stay out.
+- The menu ignored the pointer until the click: `menu()` filled a row only when the arrow keys set `hover`.
+- The row takes the buttons' two steps: the surface one step off the grid, the row 14% further towards the ink, opaque, inset by the box's 1 px edge.
+- The pointer's answer is a value with three states: the row, nothing (the gutter, or a row `Enter` cannot run — a dim row lit before, so `Enter` ran an index the user never saw), and the arrows' pick outside the box.
+- On `Xvfb`: 2940 px in a 144x22 band; the dim rows and the gutter stay out.
 
 ## 2026-12-06 — the urgency hint stops when the window comes back (`B90`)
 
