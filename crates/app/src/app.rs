@@ -1246,6 +1246,15 @@ impl App {
         self.chrome_layout().card_at(px, py)
     }
 
+    /// The pointer is on the open menu's box but not on one of its rows (`B82`):
+    /// the gutter above, between and below them.
+    fn menu_holds_pointer(&self) -> bool {
+        let Some(menu) = self.menu_layout() else {
+            return false;
+        };
+        menu.holds(self.chrome_metrics(), self.cursor_px.0, self.cursor_px.1)
+    }
+
     /// The chrome of this frame as the pointer sees it (`M-Q`).
     ///
     /// Built on demand from the same functions that draw, so it cannot go stale,
@@ -1974,9 +1983,28 @@ impl App {
         // the chrome reacts to motion alone now (an inactive tab or card tints
         // under the pointer): re-answer what the pointer stands on, and a
         // *changed* answer asks for the frame — motion itself never redraws
-        if hover_draws(self.chrome_hover, self.chrome_hit()) {
-            self.chrome_hover = self.chrome_hit();
+        let now = self.chrome_hit();
+        if hover_draws(self.chrome_hover, now) {
+            self.chrome_hover = now;
             self.ask_frame();
+        }
+        // the open menu's row follows the pointer while it is over one (`B82`),
+        // and is out while the pointer stands on the box's own gutter: nothing is
+        // under it there. Outside the box the answer is left alone, because the
+        // field is shared with the arrow keys and a stray motion must not undo the
+        // row `Enter` is about to run.
+        let row = match now {
+            crate::chrome::Hit::MenuRow(i) => Some(Some(i)),
+            crate::chrome::Hit::Menu if self.menu_holds_pointer() => Some(None),
+            _ => None,
+        };
+        if let Some(row) = row {
+            if self.menu_open.as_ref().and_then(|s| s.hover) != row {
+                if let Some(state) = self.menu_open.as_mut() {
+                    state.hover = row;
+                }
+                self.ask_frame();
+            }
         }
         // the scrollbar owns the motion while it is being dragged
         if self.scroll_drag {
@@ -5492,7 +5520,9 @@ fn escapes_child(btn: u8, shift: bool, alt: bool) -> bool {
 /// without a window.
 fn hover_draws(was: crate::chrome::Hit, now: crate::chrome::Hit) -> bool {
     use crate::chrome::Hit;
-    let on_button = |h: Hit| matches!(h, Hit::Tab(_) | Hit::Card(_));
+    // a menu row is a button too (`B82`): the fill is on the row, so entering,
+    // leaving and stepping between rows all ask for the frame
+    let on_button = |h: Hit| matches!(h, Hit::Tab(_) | Hit::Card(_) | Hit::MenuRow(_));
     was != now && (on_button(now) || on_button(was))
 }
 
@@ -6095,6 +6125,21 @@ mod tests {
         assert!(!hover_draws(Hit::Scrollbar, grid));
         // inside the same button: same answer, same tint, no frame
         assert!(!hover_draws(tab0, tab0));
+    }
+
+    /// `B82`: a row of the open menu is a button — the pointer entering it,
+    /// leaving it and stepping to the next row all repaint, and the box's own
+    /// padding is not a row.
+    #[test]
+    fn the_menu_row_repaints_like_a_button() {
+        use crate::chrome::Hit;
+        let (row0, row1) = (Hit::MenuRow(0), Hit::MenuRow(1));
+        assert!(hover_draws(Hit::Menu, row0));
+        assert!(hover_draws(row0, Hit::Menu));
+        assert!(hover_draws(row0, row1), "the next row is another tint");
+        // and the menu takes the pointer from the chrome under it
+        assert!(hover_draws(Hit::Tab(0), row0));
+        assert!(!hover_draws(row0, row0));
     }
 
     /// A receipt, a warning and an error do not share the time on screen: the

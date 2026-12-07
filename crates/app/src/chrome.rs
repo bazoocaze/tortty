@@ -772,6 +772,17 @@ impl Menu {
             })
             .map(|slot| slot.i)
     }
+
+    /// Whether the pointer is on the box at all: the rows and the gutter above,
+    /// between and below them. `row_at` answers only the rows; the difference is
+    /// what tells the drawing that nothing is lit under the pointer while it
+    /// stands on the box's own surface (`B82`).
+    #[must_use]
+    pub fn holds(&self, m: Metrics, px: f64, py: f64) -> bool {
+        let (x, y) = m.in_origin(px, py);
+        let [x0, y0, width, height] = self.rect;
+        x >= x0 && x < x0 + width && y >= y0 && y < y0 + height
+    }
 }
 
 #[cfg(test)]
@@ -878,6 +889,18 @@ mod tests {
             Some(1)
         );
         assert_eq!(menu.row_at(m, 184.0 + 20.0, 24.0 + 20.0 * 4.5), None);
+        // `B82`: that margin is not a row, but it is the box — the difference the
+        // drawing needs to keep nothing lit under the pointer there
+        assert!(menu.holds(m, 184.0 + 20.0, 24.0 + f64::from(half) - 1.0));
+        assert!(menu.holds(m, 184.0 + 20.0, 24.0 + 20.0 * 1.5));
+        // the bottom gutter: the box, and no row — the corner the drawing has to
+        // leave unlit
+        assert!(menu.holds(m, 184.0 + 20.0, 24.0 + 20.0 * 4.5));
+        assert_eq!(menu.row_at(m, 184.0 + 20.0, 24.0 + 20.0 * 4.5), None);
+        // and below the box the menu does not reach at all
+        assert!(!menu.holds(m, 184.0 + 20.0, 24.0 + 20.0 * 5.5), "below it");
+        assert!(!menu.holds(m, 1.0, 1.0), "the grid behind it");
+        assert!(!menu.holds(m, 1.0, 1.0), "the grid behind it");
         // near the bottom (row 9 of 10) it flips up instead of running off
         let low = Menu::build(m, &GRID_MENU, Anchor::Cell, (184.0, 24.0 + 9.5 * 20.0));
         assert_eq!(low.rect[1], 5.0 * 20.0);

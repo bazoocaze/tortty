@@ -1159,12 +1159,13 @@ impl Renderer {
         let [x0, y0, w, _] = mv.layout.rect;
         let base = self.color(Color::Default, self.bg);
         let ink = self.color(Color::Default, self.fg);
-        let accent = self.color(Color::Idx(4), self.fg);
-        let dim = [
-            ink[0] * 0.45 + base[0] * 0.55,
-            ink[1] * 0.45 + base[1] * 0.55,
-            ink[2] * 0.45 + base[2] * 0.55,
-        ];
+        let dim = toward(base, ink, 0.45);
+        // the surface, and the row under the pointer one step further: the same
+        // two steps a tab takes (`B82`) — the body moves towards the ink, it is
+        // not an accent washed over it, and it is opaque, because the box behind
+        // a row is the box's own surface
+        let surface = toward(base, ink, 0.14);
+        let hovered = toward(surface, ink, 0.14);
         let corner = CORNER as f32;
         let height = mv.layout.rect[3];
         // shadow, body and edge: the same three layers as `chip`, drawn at once
@@ -1178,11 +1179,6 @@ impl Renderer {
             [0.0, 0.0, 0.0, 0.12],
         );
         self.rounded_rect(x0, y0, w, height, corner, [0.6, 0.6, 0.6, 1.0]);
-        let surface = [
-            base[0] + (ink[0] - base[0]) * 0.14,
-            base[1] + (ink[1] - base[1]) * 0.14,
-            base[2] + (ink[2] - base[2]) * 0.14,
-        ];
         self.rounded_rect(
             x0 + 1.0,
             y0 + 1.0,
@@ -1198,7 +1194,15 @@ impl Renderer {
             };
             let enabled = mv.enabled.get(slot.i).copied().unwrap_or(false);
             if mv.hover == Some(slot.i) && enabled {
-                self.push_rect(x, y, width, h, [accent[0], accent[1], accent[2], 0.22]);
+                // the row spans the box's whole width and the 1 px edge is drawn
+                // under it: inset by that pixel so the edge survives the fill
+                self.push_rect(
+                    x + 1.0,
+                    y,
+                    width - 2.0,
+                    h,
+                    [hovered[0], hovered[1], hovered[2], 1.0],
+                );
             }
             let fg = if enabled { ink } else { dim };
             // `+1.0`: a cell is a fractional number of pixels, and `ceil` is what
@@ -2906,6 +2910,17 @@ fn mix(base: (u8, u8, u8), ink: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
     )
 }
 
+/// `mix` for colours that are already resolved, which is what the overlays work
+/// in: the same step, on the floats the shader gets. `B82`: the menu's body and
+/// the row under the pointer are the two steps the tabs take.
+fn toward(base: [f32; 3], ink: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        base[0] + (ink[0] - base[0]) * t,
+        base[1] + (ink[1] - base[1]) * t,
+        base[2] + (ink[2] - base[2]) * t,
+    ]
+}
+
 /// Colour and fill of a progress report: one light tone per state, all opaque
 /// (picks of the colour round) — the bar says how far, the bell and the card
 /// tint say whether it wants you. A state with no measure fills the tab.
@@ -3155,6 +3170,50 @@ mod tests {
         // the ends hold: no pull is the base, the whole pull is the ink
         assert_eq!(mix(bar, INK_INACTIVE, 0.0), bar);
         assert_eq!(mix(bar, INK_INACTIVE, 1.0), INK_INACTIVE);
+    }
+
+    /// `B82`: the menu's row under the pointer is the same two steps the button
+    /// takes, on the resolved colours the overlays work in — the surface one step
+    /// off the grid, the row one step further, and the row strictly between the
+    /// surface and the ink whatever the theme says.
+    #[test]
+    fn the_menu_row_is_one_step_above_its_surface() {
+        use super::toward;
+        // a dark base and a light ink, then the reverse: the step follows the
+        // two inputs, it is not a constant tint
+        for (base, ink) in [
+            ([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+            ([0.9, 0.9, 0.9], [0.05, 0.05, 0.05]),
+        ] {
+            let surface = toward(base, ink, 0.14);
+            let hovered = toward(surface, ink, 0.14);
+            for c in 0..3 {
+                assert!((surface[c] - base[c]).abs() > 0.0, "the surface moved");
+                assert!(
+                    (hovered[c] - surface[c]).abs() > 0.0,
+                    "the row moved off the surface"
+                );
+                // and the second step is smaller, because it starts closer: the
+                // row is between the surface and the ink, never past it
+                assert!(
+                    (hovered[c] - surface[c]).abs() < (surface[c] - base[c]).abs(),
+                    "the row is one step, not two"
+                );
+                assert!(
+                    (hovered[c] - ink[c]).abs() < (surface[c] - ink[c]).abs(),
+                    "the row is towards the ink"
+                );
+            }
+        }
+        // the ends hold like `mix`'s
+        assert_eq!(
+            toward([1.0, 0.0, 0.5], [0.0, 1.0, 0.5], 0.0),
+            [1.0, 0.0, 0.5]
+        );
+        assert_eq!(
+            toward([1.0, 0.0, 0.5], [0.0, 1.0, 0.5], 1.0),
+            [0.0, 1.0, 0.5]
+        );
     }
 
     /// `OSC 9;4`: one light tone per state, all opaque, filled by the fraction.

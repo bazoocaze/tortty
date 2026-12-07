@@ -3,6 +3,12 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-07 — the menu row under the pointer is the buttons' step (`B82`)
+
+- The menu ignored the pointer until the click: `menu()` filled a row only when the arrow keys set `hover`, with the accent at 22% — a highlight, not the buttons' body.
+- The row now takes the buttons' two steps: the surface one step off the grid, the row 14% further towards the ink, opaque, inset by the box's 1 px edge. `on_cursor_moved` gives `hover` the row under the pointer; the gutter clears it, and outside the box the arrows keep their pick, which `Enter` runs.
+- On `Xvfb` the sweep lights 2940 px in a 144x22 band, `0x383838` over the surface `0x1e1e1e`; disabled rows and the gutter stay out.
+
 ## 2026-12-06 — the urgency hint stops when the window comes back (`B90`)
 
 - tortty stayed bold in the taskbar after the first notification, and never plain again: `App::urgency` asks for `UserAttentionType::Informational`, which on X11 is only the `WM_HINTS` `UrgencyHint` bit, and `winit` sets that bit on the request and never on `FocusIn` — nothing put it out.

@@ -122,7 +122,10 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   window. One box, one hit test, one key path: the arrows walk the usable rows,
   `Enter` runs one, `Escape` or any other key closes it, and a row that cannot be
   used is drawn dim and does nothing — no selection to copy, no link under the
-  pointer, only one workspace left to close, `Move up` on the first card.
+  pointer, only one workspace left to close, `Move up` on the first card. The row
+  under the pointer wears the buttons' two steps (`B82`): the box's surface is one
+  step off the grid and the row 14% further towards the ink, and the arrow keys
+  light the same row the pointer does.
   **limit:** with the child asking for the mouse the grid's menu is the child's —
   `Shift`+right opens it then; the sidebar and the bar are always ours. The
   sidebar's free row and the window's margin act on nothing.
