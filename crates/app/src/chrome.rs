@@ -900,7 +900,6 @@ mod tests {
         // and below the box the menu does not reach at all
         assert!(!menu.holds(m, 184.0 + 20.0, 24.0 + 20.0 * 5.5), "below it");
         assert!(!menu.holds(m, 1.0, 1.0), "the grid behind it");
-        assert!(!menu.holds(m, 1.0, 1.0), "the grid behind it");
         // near the bottom (row 9 of 10) it flips up instead of running off
         let low = Menu::build(m, &GRID_MENU, Anchor::Cell, (184.0, 24.0 + 9.5 * 20.0));
         assert_eq!(low.rect[1], 5.0 * 20.0);

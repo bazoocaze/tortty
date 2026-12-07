@@ -1988,20 +1988,23 @@ impl App {
             self.chrome_hover = now;
             self.ask_frame();
         }
-        // the open menu's row follows the pointer while it is over one (`B82`),
-        // and is out while the pointer stands on the box's own gutter: nothing is
-        // under it there. Outside the box the answer is left alone, because the
-        // field is shared with the arrow keys and a stray motion must not undo the
-        // row `Enter` is about to run.
-        let row = match now {
-            crate::chrome::Hit::MenuRow(i) => Some(Some(i)),
-            crate::chrome::Hit::Menu if self.menu_holds_pointer() => Some(None),
-            _ => None,
+        // the open menu's lit row follows the pointer (`B82`): the row under it,
+        // nothing while it stands on the box's gutter or on a row that cannot be
+        // used, and whatever the arrows picked when it is outside the box
+        let in_box = matches!(now, crate::chrome::Hit::Menu) && self.menu_holds_pointer();
+        let lit = match self
+            .menu_open
+            .as_ref()
+            .map(|state| menu_hover(now, in_box, &state.enabled))
+        {
+            None | Some(MenuLit::Keep) => None,
+            Some(MenuLit::Nothing) => Some(None),
+            Some(MenuLit::Row(i)) => Some(Some(i)),
         };
-        if let Some(row) = row {
-            if self.menu_open.as_ref().and_then(|s| s.hover) != row {
+        if let Some(lit) = lit {
+            if self.menu_open.as_ref().and_then(|s| s.hover) != lit {
                 if let Some(state) = self.menu_open.as_mut() {
-                    state.hover = row;
+                    state.hover = lit;
                 }
                 self.ask_frame();
             }
@@ -3712,6 +3715,10 @@ impl App {
                         Some(serde_json::json!({
                             "items": m.items.iter().map(|i| i.label()).collect::<Vec<_>>(),
                             "enabled": state.enabled,
+                            // the row the pointer or the arrows lit (`B82`): a
+                            // probe drives the mouse and reads the answer, which
+                            // is the half a capture cannot say
+                            "hover": state.hover,
                             "subject": state.subject,
                             "at": [state.at.0, state.at.1],
                             "rect": [
@@ -5534,6 +5541,35 @@ fn escapes_child(btn: u8, shift: bool, alt: bool) -> bool {
 /// grid is the child's business (it may repaint by itself), and moving within
 /// the same button is the same tint. Pure, so the transition rule is testable
 /// without a window.
+/// What the pointer says about the lit row of the open menu (`B82`).
+#[derive(Debug, PartialEq, Eq)]
+enum MenuLit {
+    /// Leave the field alone: outside the box the answer belongs to the arrow
+    /// keys, and a stray motion must not undo the row `Enter` is about to run.
+    Keep,
+    /// Nothing is lit: the box's own gutter, or a row that cannot be used — the
+    /// screen draws that one dim, so `Enter` falls back to the first usable row.
+    Nothing,
+    /// The row under the pointer.
+    Row(usize),
+}
+
+/// What the pointer's answer does to the lit row of the open menu (`B82`).
+fn menu_hover(now: crate::chrome::Hit, in_box: bool, enabled: &[bool]) -> MenuLit {
+    use crate::chrome::Hit;
+    match now {
+        Hit::MenuRow(i) => {
+            if enabled.get(i).copied().unwrap_or(false) {
+                MenuLit::Row(i)
+            } else {
+                MenuLit::Nothing
+            }
+        },
+        Hit::Menu if in_box => MenuLit::Nothing,
+        _ => MenuLit::Keep,
+    }
+}
+
 fn hover_draws(was: crate::chrome::Hit, now: crate::chrome::Hit) -> bool {
     use crate::chrome::Hit;
     // a menu row is a button too (`B82`): the fill is on the row, so entering,
@@ -6141,6 +6177,43 @@ mod tests {
         assert!(!hover_draws(Hit::Scrollbar, grid));
         // inside the same button: same answer, same tint, no frame
         assert!(!hover_draws(tab0, tab0));
+    }
+
+    /// `B82`: what the pointer does to the open menu's lit row. A row hands its
+    /// index, a row that cannot be used lights nothing (the screen draws it dim
+    /// and `Enter` must not run it), the box's gutter lights nothing, and outside
+    /// the box the answer is left to the arrow keys.
+    #[test]
+    fn the_menu_lights_a_row_the_pointer_stands_on() {
+        use crate::chrome::Hit;
+        let enabled = [false, true, false, true];
+        assert_eq!(
+            menu_hover(Hit::MenuRow(1), false, &enabled),
+            MenuLit::Row(1)
+        );
+        assert_eq!(
+            menu_hover(Hit::MenuRow(3), false, &enabled),
+            MenuLit::Row(3)
+        );
+        // the row that cannot be used: nothing lit, so `Enter` falls back to the
+        // first usable one instead of running an invisible index
+        assert_eq!(
+            menu_hover(Hit::MenuRow(0), true, &enabled),
+            MenuLit::Nothing
+        );
+        assert_eq!(
+            menu_hover(Hit::MenuRow(2), true, &enabled),
+            MenuLit::Nothing
+        );
+        // the box's own gutter, and the world outside it
+        assert_eq!(menu_hover(Hit::Menu, true, &enabled), MenuLit::Nothing);
+        assert_eq!(menu_hover(Hit::Menu, false, &enabled), MenuLit::Keep);
+        assert_eq!(menu_hover(Hit::Grid, false, &enabled), MenuLit::Keep);
+        // an index the list does not have is not a usable row either
+        assert_eq!(
+            menu_hover(Hit::MenuRow(9), true, &enabled),
+            MenuLit::Nothing
+        );
     }
 
     /// `B82`: a row of the open menu is a button — the pointer entering it,
