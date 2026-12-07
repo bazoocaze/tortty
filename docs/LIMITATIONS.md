@@ -38,8 +38,8 @@ entry leaves here and goes to [`HISTORY.md`](HISTORY.md).
   place: the geometry is the window's, the session is the owner's.
 - **LIM3 · Decoration is not content.** The line that separates a restored picture
   from the new run is marked when it is written and skipped when the snapshot is
-  taken (`B48`): it shows on the screen and leaves no trace in the file, which is
-  the point — but it also means the picture never records *where* a past run ended,
+  taken: it shows on the screen and leaves no trace in the file, which is the point
+  — but it also means the picture never records *where* a past run ended,
   so two runs look continuous in the restored content.
 - **LIM4 · Images are stored as they arrived, not as they are drawn.** The kitty
   protocol is accepted for what `icat` needs (direct, file, temp and SHM
@@ -99,9 +99,10 @@ with the reason, one line each, and the analysis is in
 
 - **LIM9 · The child's last words are not printed.** Closing the pty is
   `ClosePseudoConsole`, and a Unix signal has no equivalent — the farewell a program
-  writes on `SIGHUP` never reaches the screen (`B48`).
+  writes on `SIGHUP` never reaches the screen.
 - **LIM10 · A filename carrying `%`, `^`, `&` or `|` is out of reach.** `shell_quote`
-  wraps a path for `CreateProcess` but does not escape `cmd.exe` metacharacters.
+  wraps a path for `CreateProcess` but does not escape `cmd.exe` metacharacters
+  (`B91`).
 - **LIM11 · A console window opens with the terminal** and covers part of the grid:
   the executable is console-subsystem, so `--selftest`, `--version` and the `GPU:`
   line exist — the very output used to validate the port — and the console comes
@@ -121,9 +122,9 @@ promise.
   The marking combines correctly and the width is right, but the picture is the
   first emoji of the cluster. The cluster lives in `Row.tail`, beside the cells, so
   the 20-byte cell does not grow; the cap there is 16 codepoints (a family of four
-  is seven), and what does not fit is left out (`B66`).
+  is seven), and what does not fit is left out.
 - **LIM14 · A cluster never crosses a row**, so a sequence broken across a wrap is two
-  cells. The reflow carries the tail with its cell (`B68`), so a resize and a restore
+  cells. The reflow carries the tail with its cell, so a resize and a restore
   into another width keep the picture.
 - **LIM15 · Bidi reordering is not done.** A right-to-left line is not reordered, and a
   cluster that would come out of order falls back to cell by cell — whoever reads
@@ -179,6 +180,6 @@ promise.
   of a handler the desktop happened to register.
 - **LIM28 · No expiry for an `OSC 0/2` title.** The tab shows it until another title
   arrives or the screen is reset (`RIS`): the terminal cannot know that the author of
-  the title is gone, and the protocol's answer is the app pushing and popping it
-  (`B37`). An app that sets one and does not restore it leaves the tab frozen
+  the title is gone, and the protocol's answer is the app pushing and popping it.
+  An app that sets one and does not restore it leaves the tab frozen
   ([`EXTERNALS.md`](EXTERNALS.md)).
