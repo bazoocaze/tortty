@@ -5112,7 +5112,7 @@ impl App {
             return;
         }
         if let Some(w) = self.window.as_ref() {
-            w.set_title(&format!("{title} — tortty"));
+            w.set_title(&format!("{title} - tortty"));
         }
     }
 }

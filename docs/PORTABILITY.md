@@ -113,7 +113,7 @@ Measured in the guest, `tortty.exe` 1.0.124:
   each system's template is the expectation.
 - The window opened and drew: the grid showed the `cmd.exe` banner and prompt from
   ConPTY, `ver` and `dir C:\` answered, and the title bar read
-  `C:\Windows\system32\cmd.exe — tortty`.
+  `C:\Windows\system32\cmd.exe - tortty`.
 - Adapter: `Dx12 Microsoft Basic Render Driver (driver 10.0.19041.546)` — WARP,
   the software D3D12 device, because the guest has no GPU driver. It presents.
 - Font: `Consolas 16.00px`, the fallback list resolving exactly as measured in
