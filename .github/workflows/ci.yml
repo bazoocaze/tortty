@@ -99,7 +99,10 @@ jobs:
           ./install.sh --prefix "$RUNNER_TEMP/inst" --uninstall
           test ! -e "$RUNNER_TEMP/inst/bin/tortty"
       # The `platform` seam is one module (AGENTS.md), and what proves it holds is
-      # that the other targets still build. `tortty-core` knows no window, pty, GPU
+      # that the other targets still build. `cargo check` does not compile the test
+      # code either, so this step proves the seam builds for the other targets — it
+      # never proves a test ran there, and Linux is the only tested one
+      # (docs/PORTABILITY.md). `tortty-core` knows no window, pty, GPU
       # or clock, so a system call reaching the core breaks on every target. The app
       # is checked where it has an implementation (Windows, `M-X`); for macOS, which
       # has none (`M-Y`), the proof is `tools/platform-gate.sh`, which reads the

@@ -536,8 +536,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
 - A file dropped on the window becomes its **path**, quoted for the shell and
   written into the child like a paste (bracketed when the child asked for it).
   The rule is the shell dialect's and lives in the core (`quote::posix`,
-  `quote::cmd`), so both compile on every target — the tests run wherever the
-  suite runs; at a `cmd` prompt the word is quoted rather than escaped.
+  `quote::cmd`), so both compile on every target; the tests run on the tested one
+  (docs/PORTABILITY.md). At a `cmd` prompt the word is quoted rather than escaped.
   **limit:** nothing else happens — no new tab, no `cd`: the terminal does not know
   what is running, so a program that is not a shell still gets a path it can read.
   And a Windows path with a pair of `%` is refused with a notice instead of
