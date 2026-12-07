@@ -371,7 +371,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   has a colour one, tinted with the label otherwise); the workspace card is
   yellow while that workspace holds a bell that waits — until **that** tab is
   visited, the one in front included — and the window asks for urgency
-  only when it is not focused. The lifetime comes from **where the user is**, not
+  only when it is not focused, dropping the hint as soon as the focus comes back.
+  The lifetime comes from **where the user is**, not
   from who sent it: watching the tab, the bell shows 800 ms and goes; elsewhere it
   stays until the tab is visited (and a visit is the only acknowledgement — a key
   is not, and there is no floor to protect). What was said lives in the tab's

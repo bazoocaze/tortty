@@ -3,6 +3,11 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-06 — the urgency hint stops when the window comes back (`B90`)
+
+- tortty stayed bold in the taskbar after the first notification, and never plain again: `App::urgency` asks for `UserAttentionType::Informational`, which on X11 is only the `WM_HINTS` `UrgencyHint` bit, and `winit` sets that bit on the request and never on `FocusIn` — nothing put it out.
+- `Focused(true)` now calls `attention_off()` (`request_user_attention(None)`), only while a demand stands, so nothing is re-written for free. The bit goes out on X11; on Wayland and Windows `winit` returns early (the compositor owns it there; in Windows the `FLASHW_TIMERNOFG` flash stops by itself once the window is in front). On `Xvfb`, `xprop WM_HINTS` said "the urgency hint bit is set" while unfocused, and nothing after the focus.
+
 ## 2026-12-06 — a refused picture is said by its failure, not by its id
 
 - The notice carried the wire's id (`image 7: the picture did not decode`), so fifty broken pictures were fifty texts and fifty boxes of 10 s — eight minutes of screen spent hiding whatever came next, and the `(×N)` collapse never fired.

@@ -717,6 +717,11 @@ pub struct App {
     /// window manager for attention when the answer is no, and a tab on screen is
     /// only "watched" when the window is focused.
     focused: bool,
+    /// Is a demand for attention still standing in the window manager? The X11
+    /// hint is a bit (`B90`), and saying "nothing needed" costs a property round
+    /// trip that winit answers by re-reading and re-writing `WM_HINTS` — so it is
+    /// only said when there is something to take down.
+    attention_asked: bool,
     /// Logical index of the workspace in front, in `0..ws_count()`.
     ws_idx: usize,
     /// Tab pressed on the bar, to drag and reorder (I10): index and the x of
@@ -883,6 +888,7 @@ impl App {
             copy: None,
             opts,
             focused: true,
+            attention_asked: false,
             over,
             proxy,
             window: None,
@@ -3205,9 +3211,30 @@ impl App {
 
     /// Window urgency outside the bell config: a notification is an explicit
     /// "look here", while `bell` governs only BEL.
-    fn urgency(&self) {
+    fn urgency(&mut self) {
         if let Some(w) = self.window.as_ref() {
             w.request_user_attention(Some(UserAttentionType::Informational));
+            self.attention_asked = true;
+        }
+    }
+
+    /// `B90`: the X11 urgency hint is a **bit**, and nobody clears it for us —
+    /// `winit` writes `WM_HINTS.urgent` on the request above and never on
+    /// `FocusIn`, so one notification left the window demanding attention for
+    /// the rest of the session (the taskbar in bold). Saying "nothing needed"
+    /// when the focus comes back is what puts it out.
+    ///
+    /// Where it does nothing, it does no harm: on Wayland `winit` returns before
+    /// touching anything (the compositor owns the removal), and on Windows the
+    /// call returns early because this window is the active one by now — the
+    /// `FLASHW_TIMERNOFG` flash was already stopping by itself when the window
+    /// came to the front.
+    fn attention_off(&mut self) {
+        if !std::mem::take(&mut self.attention_asked) {
+            return;
+        }
+        if let Some(w) = self.window.as_ref() {
+            w.request_user_attention(None);
         }
     }
 
@@ -5689,6 +5716,10 @@ impl ApplicationHandler<UserEvent> for App {
                     if let Some(w) = self.window.as_ref() {
                         w.request_redraw();
                     }
+                    // `B90`: the window is being looked at, so it stops asking
+                    // for attention — on X11 this is the only thing that clears
+                    // the hint
+                    self.attention_off();
                 }
                 if self.tabs[self.active].term.focus_report {
                     let seq = if focused { "\x1b[I" } else { "\x1b[O" };
