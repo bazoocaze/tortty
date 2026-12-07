@@ -49,16 +49,76 @@ pub fn decode_png(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 mod checks_img {
     use super::decode_png;
 
-    fn png_bytes(color: png::ColorType, depth: png::BitDepth, data: &[u8]) -> Vec<u8> {
+    /// A 2x2 PNG of the given shape. `trns` is the transparent colour of the
+    /// format (RGB or gray), which the decoder is expected to turn into alpha.
+    fn png_bytes(
+        color: png::ColorType,
+        depth: png::BitDepth,
+        data: &[u8],
+        trns: Option<&[u8]>,
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         {
             let mut enc = png::Encoder::new(&mut out, 2, 2);
             enc.set_color(color);
             enc.set_depth(depth);
+            if let Some(t) = trns {
+                enc.set_trns(t.to_vec());
+            }
             let mut writer = enc.write_header().expect("header");
             writer.write_image_data(data).expect("data");
         }
         out
+    }
+
+    #[test]
+    fn every_shape_of_png_arrives_as_four_bytes_a_pixel() {
+        // The app uploads `w * h * 4` and nothing else, so a sample that arrived
+        // any wider was drawn as the corner of the picture, in the colours of its
+        // own high bytes.
+        let cases: [(png::ColorType, png::BitDepth, usize, Option<&[u8]>); 13] = [
+            // (colour, depth, bytes of raw data for 2x2, tRNS)
+            (png::ColorType::Grayscale, png::BitDepth::One, 2, None),
+            (png::ColorType::Grayscale, png::BitDepth::Two, 2, None),
+            (png::ColorType::Grayscale, png::BitDepth::Four, 2, None),
+            (png::ColorType::Grayscale, png::BitDepth::Eight, 4, None),
+            (
+                png::ColorType::Grayscale,
+                png::BitDepth::Eight,
+                4,
+                Some(&[0x00, 0x00]),
+            ),
+            (png::ColorType::Grayscale, png::BitDepth::Sixteen, 8, None),
+            (
+                png::ColorType::GrayscaleAlpha,
+                png::BitDepth::Eight,
+                8,
+                None,
+            ),
+            (
+                png::ColorType::GrayscaleAlpha,
+                png::BitDepth::Sixteen,
+                16,
+                None,
+            ),
+            (png::ColorType::Rgb, png::BitDepth::Eight, 12, None),
+            (
+                png::ColorType::Rgb,
+                png::BitDepth::Eight,
+                12,
+                Some(&[0, 0x10, 0, 0x20, 0, 0x30]),
+            ),
+            (png::ColorType::Rgb, png::BitDepth::Sixteen, 24, None),
+            (png::ColorType::Rgba, png::BitDepth::Eight, 16, None),
+            (png::ColorType::Rgba, png::BitDepth::Sixteen, 32, None),
+        ];
+        for (color, depth, len, trns) in cases {
+            let png = png_bytes(color, depth, &vec![0x7f; len], trns);
+            let (w, h, px) =
+                decode_png(&png).unwrap_or_else(|| panic!("{color:?} at {depth:?} must decode"));
+            assert_eq!((w, h), (2, 2));
+            assert_eq!(px.len(), 2 * 2 * 4, "{color:?} at {depth:?}");
+        }
     }
 
     #[test]
@@ -72,7 +132,7 @@ mod checks_img {
         for v in px {
             raw.extend_from_slice(&v.to_be_bytes());
         }
-        let png = png_bytes(png::ColorType::Rgba, png::BitDepth::Sixteen, &raw);
+        let png = png_bytes(png::ColorType::Rgba, png::BitDepth::Sixteen, &raw, None);
         let (w, h, out) = decode_png(&png).expect("decodes");
         assert_eq!((w, h), (2, 2));
         assert_eq!(out, [0x12, 0x34, 0x56, 0xff].repeat(4));
