@@ -26,10 +26,12 @@ use crate::{sixel, tiff};
 /// fed by anything that writes to the pty).
 pub const MAX_APC: usize = 64 * 1024 * 1024;
 
-/// The ceiling on a sixel picture, in pixels: 4K at the widest (8.3 M px is
-/// 33 MB of RGBA), which is above any screen a cell grid is drawn on and below
-/// what a broken stream could ask for.
-pub const MAX_SIXEL_PIXELS: u32 = 8_500_000;
+/// The ceiling on a picture, in pixels, whatever the protocol: 4K at the widest
+/// (8.3 M px is 33 MB of RGBA), which is above any screen a cell grid is drawn
+/// on and below what a broken stream could ask for. It is also what the app
+/// allocates before it draws, and a PNG header names any size for a handful of
+/// bytes — `MAX_APC` caps the compressed side, not what it expands to.
+pub const MAX_IMAGE_PIXELS: u32 = 8_500_000;
 
 /// How many sixel pictures are kept. They have no id to delete them by, so the
 /// oldest are dropped instead of letting a loop of `chafa` grow the map.
@@ -765,6 +767,9 @@ impl Graphics {
         let Some((width, height, fmt)) = Self::image_size(kv, data) else {
             return Self::error(kv, "EINVAL:size");
         };
+        if Self::too_big(width, height) {
+            return Self::error(kv, "EINVAL:pixels");
+        }
         let id = if ident == 0 {
             let i = self.next_id.max(1);
             self.next_id = i + 1;
@@ -839,6 +844,9 @@ impl Graphics {
         let Some((width, height, fmt)) = Self::image_size(kv, data) else {
             return Self::error(kv, "EINVAL:size");
         };
+        if Self::too_big(width, height) {
+            return Self::error(kv, "EINVAL:pixels");
+        }
         let edit = number("r");
         if edit == Some(1) {
             return Self::error(kv, "EINVAL:r=1");
@@ -980,6 +988,9 @@ impl Graphics {
 
     /// The size `s=`/`v=`/`f=` and the bytes agree on — `None` when they do not
     /// (`EINVAL:size` for a transmission, the query's error word for a probe).
+    /// A PNG is the exception the protocol names: its size comes from the
+    /// header, and `s=`/`v=` beside it are ignored (they made a picture store
+    /// one size and decode another, which draws the corner of it).
     fn image_size(kv: &HashMap<String, String>, data: &[u8]) -> Option<(u32, u32, u32)> {
         let param = |k: &str| kv.get(k).map(String::as_str);
         let mut fmt = param("f").and_then(|f| f.parse::<u32>().ok()).unwrap_or(32);
@@ -987,11 +998,7 @@ impl Graphics {
             fmt = 100; // the PNG already says what it is, regardless of `f=`
         }
         let (width, height) = if fmt == 100 {
-            let (pw, ph) = png_size(data);
-            (
-                param("s").and_then(|s| s.parse().ok()).unwrap_or(pw),
-                param("v").and_then(|v| v.parse().ok()).unwrap_or(ph),
-            )
+            png_size(data)
         } else {
             let w: u32 = param("s").and_then(|s| s.parse().ok()).unwrap_or(0);
             let h: u32 = param("v").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -1008,6 +1015,13 @@ impl Graphics {
         Some((width, height, fmt))
     }
 
+    /// A picture above [`MAX_IMAGE_PIXELS`]: the two backends decode it into
+    /// `w × h × 4` before a single pixel is drawn, so the ceiling is checked
+    /// where the size is read, not when the memory is gone.
+    fn too_big(width: u32, height: u32) -> bool {
+        u64::from(width) * u64::from(height) > u64::from(MAX_IMAGE_PIXELS)
+    }
+
     /// `a=q` answers one of two words, and both who ask get the same rule: the
     /// medium and the format have to be ones we take, and — with `data` — the
     /// bytes have to be the size they claim.
@@ -1019,7 +1033,7 @@ impl Graphics {
             && [24, 32, 100].contains(&fmt)
             && match data {
                 None => true,
-                Some(d) => Self::image_size(kv, d).is_some(),
+                Some(d) => Self::image_size(kv, d).is_some_and(|(w, h, _)| !Self::too_big(w, h)),
             };
         if ok {
             "OK"
@@ -1153,6 +1167,20 @@ impl Graphics {
             kv.insert("v".to_string(), h.to_string());
         }
         let (iw, ih) = Self::image_size(&kv, &data).map_or((0, 0), |(w, h, _)| (w, h));
+        // No protocol reply reaches the child here: an `OSC 1337` carries no
+        // error channel, so what is refused is said to the owner instead.
+        if Self::too_big(iw, ih) {
+            return Output {
+                refused: Some("the image is above the pixel cap"),
+                ..Output::default()
+            };
+        }
+        if (iw, ih) == (0, 0) && !data.starts_with(b"\x89PNG") {
+            return Output {
+                refused: Some("the image is not the size it claims"),
+                ..Output::default()
+            };
+        }
         // A display transmission, without the kitty reply. The cursor **ends below
         // the picture**: an inline image takes the cells it covers, and `chafa`
         // sends one `\r\n` after it — a terminal that keeps the cursor where it
@@ -1164,12 +1192,6 @@ impl Graphics {
         }
         if let Some(r) = cells(kv.get("height").map(String::as_str), grid.1, ch, ih) {
             kv.insert("r".to_string(), r.to_string());
-        }
-        if Self::image_size(&kv, &data).is_none() && !data.starts_with(b"\x89PNG") {
-            return Output {
-                refused: Some("the image is not the size it claims"),
-                ..Output::default()
-            };
         }
         self.transmit(&kv, &data, 0, true, cursor, cell, grid)
     }
@@ -1196,7 +1218,7 @@ impl Graphics {
                 ..Output::default()
             };
         };
-        if u64::from(width) * u64::from(height) > u64::from(MAX_SIXEL_PIXELS) {
+        if Self::too_big(width, height) {
             return Output {
                 refused: Some("sixel: the picture is above the pixel cap"),
                 ..Output::default()
@@ -1306,7 +1328,7 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod checks_graphics {
-    use super::{png_size, FileUse, Format, Graphics, MAX_SIXEL_PIXELS, SIXEL_KEEP};
+    use super::{png_size, FileUse, Format, Graphics, MAX_IMAGE_PIXELS, SIXEL_KEEP};
     use base64::Engine as _;
 
     fn b64(data: &[u8]) -> String {
@@ -1492,7 +1514,7 @@ mod checks_graphics {
     #[test]
     fn a_sixel_above_the_pixel_cap_is_refused() {
         let mut g = Graphics::new();
-        let wide = format!("0;0;0q#1;2;100;0;0!{MAX_SIXEL_PIXELS}~");
+        let wide = format!("0;0;0q#1;2;100;0;0!{MAX_IMAGE_PIXELS}~");
         let out = g.sixel(wide.as_bytes(), (0, 0), (8, 16), (80, 24));
         assert_eq!(
             out.refused,
@@ -1954,6 +1976,49 @@ mod checks_graphics {
         png.extend_from_slice(&w.to_be_bytes());
         png.extend_from_slice(&h.to_be_bytes());
         png
+    }
+
+    #[test]
+    fn a_png_is_sized_by_its_header_not_by_s_and_v() {
+        // the protocol reads a PNG's size from the file itself; taking `s=`/`v=`
+        // was storing one size and decoding another, and the picture was drawn
+        // as its own top-left corner
+        let mut g = Graphics::new();
+        let out = g.handle(
+            format!("Ga=t,f=100,i=9,s=1,v=1;{}", b64(&png(20, 19))).as_bytes(),
+            (0, 0),
+            cell(),
+            (80, 24),
+        );
+        assert_eq!(out.responses, [b"Gi=9;OK".to_vec()]);
+        let img = &g.images()[&9];
+        assert_eq!((img.width, img.height), (20, 19));
+    }
+
+    #[test]
+    fn a_picture_above_the_pixel_cap_is_refused() {
+        // 8.5 M px is the ceiling, and it is checked where the size is read: the
+        // header names any size for a handful of bytes, and the app would
+        // allocate `w * h * 4` for it before a pixel is drawn
+        let huge = png(9000, 1000);
+        let mut g = Graphics::new();
+        let out = g.handle(
+            format!("Ga=t,f=100,i=10;{}", b64(&huge)).as_bytes(),
+            (0, 0),
+            cell(),
+            (80, 24),
+        );
+        assert_eq!(out.responses, [b"Gi=10;EINVAL:pixels".to_vec()]);
+        assert!(g.images().is_empty(), "nothing is stored above the cap");
+        // `OSC 1337` has no reply channel, so the owner is told instead
+        let out = g.iterm(
+            format!("File=inline=1:{}", b64(&huge)).as_bytes(),
+            (0, 0),
+            cell(),
+            (80, 24),
+        );
+        assert!(out.refused.is_some());
+        assert!(g.images().is_empty());
     }
 
     #[test]
