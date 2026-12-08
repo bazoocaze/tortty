@@ -3,6 +3,14 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-08 — a `file://` link needs a path (`B69`)
+
+- `SCHEMES` promised `file://` and `valid()` never delivered it: the common form has no authority, so the empty host read as a missing host.
+- The rule is one branch: `file://` links on its absolute path, and the path has to be one — a `?` or a `#` after the `//` is the scheme alone.
+- Existence stays outside the core: the click hands the path to `xdg-open` as it is, and the toast says only that it was handed.
+- A `file://` with a host is out: `xdg-open` resolves only `file:///` as a path.
+- Tests: the absolute form, the scheme without case, and the forms that are not links.
+
 ## 2026-12-07 — the Windows word is quoted, not escaped (`B91`)
 
 - `platform/windows.rs::shell_quote` left `cmd.exe`'s parsing alone: `(` and `)` went out bare, where the prompt reads them as metacharacters, and a `%name%` was typed in as an expansion. It was not under test.

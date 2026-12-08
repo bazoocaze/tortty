@@ -46,9 +46,11 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   space (`javascript:`, `data:`, an application's SSH handler) is not a terminal's
   to launch. A scheme alone (`http://`), a single-label host that is not
   `localhost`, and a URL split by a hard newline are not links. `file://` is
-  the one exception to the authority rule: its common form is `//` followed
-  straight by an absolute path, so it links on its path alone — whether the
-  file exists is answered at the click, not by the scanner.
+  the one exception to the authority rule: it links on its absolute path alone.
+  The scanner does not check that the path exists; the click is handed to
+  `xdg-open` as it is, and the toast says only that it was delivered. A
+  `file://` with a host is not a link — `xdg-open` resolves only `file:///` as a
+  path, so a host would be underlined here and opened by the browser there.
 - DEC Special Graphics charset (G0).
 - Alt screen: separate grid, swap preserving the cursor, crop/pad on resize (no
   reflow there). The switch lends the screen and takes it back: the history

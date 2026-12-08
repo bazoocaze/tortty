@@ -247,12 +247,17 @@ fn valid(line: &[At], start: usize, end: usize) -> bool {
     // `file://` is the one scheme whose common form has **no** authority: the
     // path is absolute, so the `//` is followed directly by `/`. The host test
     // below would read that empty authority as a missing host and refuse the
-    // URI the whole ecosystem writes. A `file://` stands on its path — there is
-    // no name to resolve — so the only pure question left is whether there is
-    // one. Whether the path exists on this machine is not ours to decide here:
-    // the opener answers that, and a refused click is a harmless failure.
-    if scheme.eq_ignore_ascii_case("file://") {
-        return !rest.is_empty();
+    // URI the whole ecosystem writes. So a `file://` links on its path, and the
+    // path has to be one: a `?` or a `#` straight after the `//` is the scheme
+    // alone, which is not a link.
+    //
+    // The absolute form is also the only one the opener can resolve. `xdg-open`
+    // turns a `file://` into a path when the `//` is followed by `/`, and hands
+    // anything with a host to the browser — underlining `file://host/path` here
+    // would promise a click that opens somewhere else.
+    if scheme.starts_with("file://") {
+        return rest.starts_with('/')
+            && !rest[1..].split(['?', '#']).next().unwrap_or("").is_empty();
     }
     // authority: up to the path, without the `user:pass@` and the `:port`
     let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -442,20 +447,29 @@ mod tests {
     }
 
     #[test]
-    fn a_file_uri_with_an_absolute_path_is_a_link() {
-        // the common form: `//` followed by the path, no authority — exactly
-        // what `file://example.com/x` never exercises
+    fn a_file_link_needs_an_absolute_path() {
+        // the common form: `//` followed by the path, no authority
         let got = found(&[row("file:///home/jose/Desktop/cup_param.svg", false)]);
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].0, "file:///home/jose/Desktop/cup_param.svg");
         assert!(opens(&got[0].0));
-        // the host form keeps working the same way
-        let got = found(&[row("file://localhost/tmp/x.png", false)]);
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got[0].0, "file://localhost/tmp/x.png");
-        // a bare `file://` has no path to stand on and is not a link
-        let got = found(&[row("file:// done", false)]);
-        assert!(got.is_empty(), "{got:?}");
+        let got = found(&[row("FILE:///tmp/a.svg", false)]);
+        assert_eq!(got.len(), 1, "the scheme is matched without case: {got:?}");
+        // a host is not a path, and a `?` or a `#` after the `//` is the scheme
+        // alone: nothing the opener could resolve as a file
+        for text in [
+            "file://localhost/tmp/x.png",
+            "file://example.com/x",
+            "file://build",
+            "file://",
+            "file:///",
+            "file:///?query",
+            "file://?query",
+            "file://#frag",
+        ] {
+            let got = found(&[row(&format!("{text} no"), false)]);
+            assert!(got.is_empty(), "{text} must not be a link: {got:?}");
+        }
     }
 
     #[test]
@@ -486,6 +500,10 @@ mod tests {
         for scheme in SCHEMES {
             let text = if scheme.starts_with("mailto:") {
                 format!("{scheme}user@example.com")
+            } else if scheme.starts_with("file://") {
+                // `file://` links on its path, so the form the invariant has to
+                // exercise is the absolute one, not a host
+                format!("{scheme}/tmp/x.svg")
             } else {
                 format!("{scheme}example.com/x")
             };
