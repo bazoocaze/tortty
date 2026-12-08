@@ -45,7 +45,10 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   one list, so an underline never offers a refused click — the rest of the URI
   space (`javascript:`, `data:`, an application's SSH handler) is not a terminal's
   to launch. A scheme alone (`http://`), a single-label host that is not
-  `localhost`, and a URL split by a hard newline are not links.
+  `localhost`, and a URL split by a hard newline are not links. `file://` is
+  the one exception to the authority rule: its common form is `//` followed
+  straight by an absolute path, so it links on its path alone — whether the
+  file exists is answered at the click, not by the scanner.
 - DEC Special Graphics charset (G0).
 - Alt screen: separate grid, swap preserving the cursor, crop/pad on resize (no
   reflow there). The switch lends the screen and takes it back: the history

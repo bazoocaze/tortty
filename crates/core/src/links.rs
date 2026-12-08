@@ -244,6 +244,16 @@ fn valid(line: &[At], start: usize, end: usize) -> bool {
         let domain = domain.split(['?', '#']).next().unwrap_or("");
         return !local.is_empty() && !domain.is_empty();
     }
+    // `file://` is the one scheme whose common form has **no** authority: the
+    // path is absolute, so the `//` is followed directly by `/`. The host test
+    // below would read that empty authority as a missing host and refuse the
+    // URI the whole ecosystem writes. A `file://` stands on its path — there is
+    // no name to resolve — so the only pure question left is whether there is
+    // one. Whether the path exists on this machine is not ours to decide here:
+    // the opener answers that, and a refused click is a harmless failure.
+    if scheme.eq_ignore_ascii_case("file://") {
+        return !rest.is_empty();
+    }
     // authority: up to the path, without the `user:pass@` and the `:port`
     let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
     let auth = auth.rsplit_once('@').map_or(auth, |(_, host)| host);
@@ -428,6 +438,23 @@ mod tests {
     #[test]
     fn a_word_that_ends_in_a_scheme_is_not_a_link() {
         let got = found(&[row("xhttps://example.com no", false)]);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn a_file_uri_with_an_absolute_path_is_a_link() {
+        // the common form: `//` followed by the path, no authority — exactly
+        // what `file://example.com/x` never exercises
+        let got = found(&[row("file:///home/jose/Desktop/cup_param.svg", false)]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, "file:///home/jose/Desktop/cup_param.svg");
+        assert!(opens(&got[0].0));
+        // the host form keeps working the same way
+        let got = found(&[row("file://localhost/tmp/x.png", false)]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, "file://localhost/tmp/x.png");
+        // a bare `file://` has no path to stand on and is not a link
+        let got = found(&[row("file:// done", false)]);
         assert!(got.is_empty(), "{got:?}");
     }
 
