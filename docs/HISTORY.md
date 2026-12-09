@@ -3,6 +3,12 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-08 — the icon fills its box
+
+- The window floated inside the 64 px square (ink 94% wide, 81% tall): the taskbar reserves a square and shrinks what it receives, so an icon with margin looks smaller beside the ones without.
+- The chrome is re-laid out coordinate by coordinate, no group transform (dots stay round, strokes keep their width): frame `1.5/61 rx 7.5` — ink `0.5..63.5`, 98.4% of the box, measured on the alpha bbox at 128 px — title 12.5, dots `cy 7.8 r 2.4`, chevron stroke 3.1, prompt bar at 51.5, the cat 38 tall centred on (40, 38).
+- `tortty-64.png` re-rasterized from the new SVG: the window icon the app hands to the window manager is the embedded PNG, not the SVG.
+
 ## 2026-12-08 — a `file://` link needs a path (`B69`)
 
 - `SCHEMES` promised `file://` and `valid()` never delivered it: the common form has no authority, so the empty host read as a missing host.
