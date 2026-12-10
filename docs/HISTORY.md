@@ -3,6 +3,12 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-08 — the tab drag ends with its release (`B92`)
+
+- With `mc` open (`?1000`) a release on the tab reached only the child-report arm, which cleared the sidebar claims and not `bar_press`: every motion after it kept reordering the tab with the button up.
+- Both release paths now call one `release_chrome_drags` — the arms lived in two functions and had already drifted apart. The scrollbar claim, left behind the same way when a child enables `?1000` mid-drag, closes there too.
+- No test: the release wiring only exists on `&mut App`, which needs an event loop and therefore a display, and there is no harness that builds one. The rule is stated in one function so the next arm cannot drift.
+
 ## 2026-12-08 — the icon fills its box
 
 - The window floated inside the 64 px square (ink 94% wide, 81% tall): the taskbar reserves a square and shrinks what it receives, so an icon with margin looks smaller beside the ones without.

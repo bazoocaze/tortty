@@ -2149,10 +2149,10 @@ impl App {
                 self.report_mouse(btn, true, false);
             },
             ElementState::Released => {
-                // the sidebar drag ends here as well: this path is the one taken
-                // when the child is holding the mouse
-                self.card_press = None;
-                self.card_walk = None;
+                // this is the release path the child's own mouse mode reaches,
+                // and the only one it reaches: the chrome drags end here as
+                // well (`B92`)
+                self.release_chrome_drags();
                 let b = self.held.take().unwrap_or(btn);
                 self.report_mouse(b, false, false);
             },
@@ -2387,6 +2387,17 @@ impl App {
         self.redraw();
     }
 
+    /// The release ends every chrome drag: the tab reorder (`I10`), the
+    /// workspace one (`B49`) and the scrollbar (`M-M`). Both release paths call
+    /// it — two arms of two functions, which had already drifted apart and
+    /// left a tab being reordered by motion with the button up (`B92`).
+    fn release_chrome_drags(&mut self) {
+        self.bar_press = None;
+        self.card_press = None;
+        self.card_walk = None;
+        self.scroll_drag = false;
+    }
+
     /// Terminal mouse: press sets the anchor, drag becomes selection, release
     /// copies. A single click paints no cell and does not touch PRIMARY.
     fn select_input(
@@ -2462,10 +2473,7 @@ impl App {
             (ElementState::Released, Left) => {
                 // releasing on the bar ends the reorder drag (I10), and on the
                 // sidebar the workspace one (`B49`)
-                self.bar_press = None;
-                self.card_press = None;
-                self.card_walk = None;
-                self.scroll_drag = false;
+                self.release_chrome_drags();
                 self.tabs[self.active].dragging = false;
                 self.tabs[self.active].press = None;
                 if self.tabs[self.active].sel.is_some_and(|s| s.a != s.b) {
