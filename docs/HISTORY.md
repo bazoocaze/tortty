@@ -3,6 +3,12 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-09 — the cat becomes vector
+
+- The cat was a 300×340 PNG embedded in the SVG, soft above 256 px. `assets/tortty-face.svg` is the same face traced into 279 filled paths, inlined at `translate(23.25,19) scale(0.1116667,0.1117647)` — the exact placement it had (33.5×38), now sharp at every size.
+- `tortty-64.png` re-rasterized: byte-identical to a fresh render of the new SVG. The window icon follows it through `include_bytes`, so it needs the rebuild `install.sh` does.
+- What it costs: flat colour bands and no whiskers, visible from 128 px up — 7.3% of the pixels differ at 256 px. The ink stays at 98.4% on both axes.
+
 ## 2026-12-08 — the tab drag ends with its release (`B92`)
 
 - With `mc` open (`?1000`) a release on the tab reached only the child-report arm, which cleared the sidebar claims and not `bar_press`: every motion after it kept reordering the tab with the button up.
