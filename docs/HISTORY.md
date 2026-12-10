@@ -3,6 +3,12 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-09 — the icon keeps one size (`B87` dropped)
+
+- `B87` wanted `_NET_WM_ICON` as a list of `(w, h, pixels…)` blocks so a HiDPI bar picks one instead of upscaling our 64. No `winit` writes it: 0.30's `Icon` is one image, and 0.31-beta/master only wrap it in `Arc<dyn IconProvider>` — X11 casts to a single `RgbaIcon`. `xlib_display`, the accessor the entry cited, is gone: the handles come from `raw_window_handle`.
+- A list would cost `x11-dl`, an `XChangeProperty` and `unsafe` in the seam, for bar polish. The single-block alternative only moved the softness: a 128 sharpens 2× and softens 1×, 10.8% of the pixels differing from a native 32.
+- Both refused: the entry left the queue, and `FEATURES.md` stopped calling it a limit.
+
 ## 2026-12-09 — the cat becomes vector
 
 - The cat was a 300×340 PNG embedded in the SVG, soft above 256 px. `assets/tortty-face.svg` is the same face traced into 279 filled paths, inlined at `translate(23.25,19) scale(0.1116667,0.1117647)` — the exact placement it had (33.5×38), now sharp at every size.
