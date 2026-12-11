@@ -711,9 +711,32 @@ is error policy, not the capacity of the environment:
 | `tortty` with `WGPU_BACKEND=gl` | also does not abort, but **does not paint** (silent no-op present) | `xwd` of the window identical before/after |
 | `tortty` with `/dev/dri` bound | **really paints** (`RADV RENOIR`, pixmap changes) | `xwd` before/after different |
 
-That is: without `/dev/dri` this X server does not present a GPU surface —
-neither through Vulkan nor through GL. The way out is binding `/dev/dri` into the
-container, not a different backend; the app warns about it in one line on stderr.
+That is: without `/dev/dri` this X server does not present a GPU surface through
+the two paths `wgpu` uses — neither through Vulkan nor through GL. The app warns
+about it in one line on stderr.
+
+On 2026-12-10 the path of the frame was measured: it goes through `MIT-SHM`, and
+a sandbox refuses it. `bwrap --unshare-ipc` puts the client in a private IPC
+namespace, so the segment it creates is not visible to the X server, which answers
+`BadAccess` on `XShmAttach`. A C probe of 40 lines (`XShmAttach` then `XPutImage`
+in the same window) separates the two paths: the attach is refused and the copy
+paints. Inside the same sandbox, what still paints is what sends the pixels
+through the protocol instead of sharing them:
+
+| app | how the pixel reaches the server | in the sandbox |
+|---|---|---|
+| `xclock` | X11 drawing requests | paints |
+| Java2D (AWT, no JOGL/Skija) | `XPutImage`/`XRender` | paints |
+| GTK + cairo | `XRender`/`XPutImage`, no GL | paints |
+| `glxgears`, `kitty` (GLX) | DRI3 fails, the software driver copies | paints |
+| `tortty` + `wgpu` GL | EGL: presents through the segment | black; `eglSwapBuffers` returns success |
+| `tortty` + `wgpu` Vulkan | lavapipe WSI: presents through the segment (no DRI3) | three frames, then blocks on the fourth |
+
+The same `bwrap` with `--unshare-ipc` removed — still no `/dev/dri`, still
+llvmpipe — paints the six colours of `mockups/b95-probe` on both backends, and the
+probe's `XShmAttach` is accepted. Two ways out were measured: bind `/dev/dri`
+(DRI3 passes the frame by file descriptor) or share the IPC namespace. Changing
+the backend is not one of them: GL and Vulkan use the same request.
 
 ### An X error from the WSI must not kill the app
 
@@ -727,15 +750,18 @@ recording it on stderr:
 | code | where | why |
 |---|---|---|
 | `BadDrawable` (9), `BadWindow` (3), `BadMatch` (8) | any request | drawing: the WSI touches pixmap/window, including on request from the core |
-| `BadAccess` (10) | extension only (`request_code >= 128`) | it is `DRI3Open` denied in the sandbox — **this was the one that killed it** |
+| `BadAccess` (10) | extension only (`request_code >= 128`) | it is `XShmAttach` refused (`MIT-SHM`, major opcode 130, minor 1) — the one that killed that run |
 
 With `TORTTY_XERR=1` the hook prints **every** X error it sees, with code,
-request and whether it swallowed it — that is how the `BadAccess` on `DRI3`
-showed up:
+request and whether it swallowed it — that is how the `BadAccess` on `XShmAttach`
+showed up. The server assigns the major opcode; the minor names the request:
 
 ```
 XERR code=10 request=130 minor=1 resource=0x4000002 swallow=false
 ```
+
+Measured on the owner's server with a 15-line `XQueryExtension` probe: `MIT-SHM`
+130, `SYNC` 134, `Present` 148, `DRI3` 149.
 
 `TORTTY_NO_TITLE=1` still exists as a probe (it does not touch the title), but
 since the hook it is no longer needed for the app to survive.

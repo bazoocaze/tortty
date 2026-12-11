@@ -3,6 +3,12 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-10 — the frame of the sandbox goes through shared memory (`B95`)
+
+- In the owner's sandbox the six colours of `mockups/b95-probe` stayed black; outside it the same llvmpipe painted them. The frame reaches the X server through `MIT-SHM`, and `bwrap --unshare-ipc` puts the client in a private IPC namespace, so the server answers `BadAccess` on `XShmAttach` (130, minor 1). A 40-line C probe: the attach is refused, the copy paints.
+- The same `bwrap` without that flag — still no `/dev/dri` — paints on both backends: EGL and the Vulkan WSI present through the segment, GLX (`kitty`, `glxgears`), Java2D and GTK/cairo send the pixels through the protocol.
+- The opcodes were wrong here and in `DEBUG.md`: `Present` 148, `DRI3` 149, `MIT-SHM` 130.
+
 ## 2026-12-09 — the icon keeps one size (`B87` dropped)
 
 - `B87` wanted `_NET_WM_ICON` as a list of `(w, h, pixels…)` blocks so a HiDPI bar picks one instead of upscaling our 64. No `winit` writes it: 0.30's `Icon` is one image, and 0.31-beta/master only wrap it in `Arc<dyn IconProvider>` — X11 casts to a single `RgbaIcon`. `xlib_display`, the accessor the entry cited, is gone: the handles come from `raw_window_handle`.

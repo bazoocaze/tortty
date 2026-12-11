@@ -14,8 +14,8 @@
 //!
 //! What it swallows is **deliberately narrow**: only drawing error codes
 //! (`BadDrawable`/`BadWindow`/`BadMatch`) and only on **extension** requests
-//! (`request_code >= 128`), which is where the WSI comes from (Present/DRI3). A
-//! core X request is still a real error and `winit` reports it.
+//! (`request_code >= 128`), which is where the WSI comes from (`MIT-SHM`, `DRI3`,
+//! `Present`). A core X request is still a real error and `winit` reports it.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -43,12 +43,18 @@ const MIN_EXTENT: u8 = 128;
 
 /// A drawing error coming from the WSI is no reason to shut the terminal down.
 ///
-/// Measured inside a container without a GPU (`docs/DEBUG.md`): the WSI leaves `BadDrawable`
-/// on `Present` **and** `BadAccess` on `DRI3Open` — the second one is what killed
-/// it, because the previous policy only looked at extension requests for the
-/// drawing codes. A drawing code counts on any request (the WSI also frees a
-/// pixmap through a core request); `BadAccess` only on extensions, which is where
-/// GPU permission shows up.
+/// Measured in the owner's sandbox (`docs/DEBUG.md`): the WSI leaves `BadDrawable` on
+/// `Present` **and** `BadAccess` on `XShmAttach` — the second one is what killed it,
+/// because the previous policy only looked at extension requests for the drawing
+/// codes. A drawing code counts on any request (the WSI also frees a pixmap through
+/// a core request); `BadAccess` only on extensions, which is where GPU permission
+/// shows up.
+///
+/// `XShmAttach` is not a permission failure in the usual sense: it is the request
+/// that carries the frame, and a sandbox with a private IPC namespace (`bwrap
+/// --unshare-ipc`) makes the server unable to read the segment. Swallowing it keeps
+/// the terminal alive; it does not make the frame present, which is why the renderer
+/// warns separately (`Renderer::refuse`).
 fn swallow(error_code: u8, request_code: u8) -> bool {
     match error_code {
         BAD_WINDOW | BAD_MATCH | BAD_DRAWABLE => true,
@@ -106,14 +112,15 @@ mod tests {
 
     #[test]
     fn wsi_error_is_swallowed() {
-        // Present (149) and DRI3 (130) are the two WSI doors; measured in that run
-        assert!(swallow(9, 149), "BadDrawable on Present");
+        // MIT-SHM (130), Present (148) and DRI3 (149) are the extension requests the
+        // WSI uses; the opcodes were measured on the owner's server on 2026-12-10
+        assert!(swallow(9, 148), "BadDrawable on Present");
         assert!(
             swallow(10, 130),
-            "BadAccess on DRI3Open: the one that killed that run"
+            "BadAccess on XShmAttach: the one that killed that run"
         );
-        assert!(swallow(3, 149));
-        assert!(swallow(8, 130));
+        assert!(swallow(3, 148));
+        assert!(swallow(8, 149));
         // the WSI also frees a pixmap through a core request
         assert!(swallow(9, 54));
     }
