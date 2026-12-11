@@ -212,7 +212,7 @@ pub struct Renderer {
     pub last: &'static str,
     /// How many frames the surface refused (`Timeout`/`Occluded`) and how many
     /// went out: separates "the app did not draw" from "the app drew and the
-    /// surface did not present" — the symptom of a confined environment (M-AA).
+    /// surface did not present" — the symptom of a confined environment (B95).
     pub skips: u64,
     pub drawn: u64,
     /// Already warned on stderr that the surface is not presenting.
@@ -2408,7 +2408,7 @@ impl Renderer {
     /// **once** on stderr. It is the only signal the app can give that the
     /// problem is not the drawing (the grid stays alive in the pty and the
     /// socket) but the presentation — the symptom of a confined environment /
-    /// no compositor (`M-AA`).
+    /// no compositor (`B95`).
     fn refuse(&mut self) -> FrameOutcome {
         self.last = "skipped (timeout/occluded)";
         self.skips = self.skips.saturating_add(1);

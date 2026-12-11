@@ -181,7 +181,7 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
 - Underline at the width of the run, selection as inversion, padding in px,
   background painted to the border.
 - Damage per line: only dirty lines are rebuilt, and a full-screen scroll shifts
-  the lines that are ready. **limit:** per-region drawing is not done (`M-AC`).
+  the lines that are ready. **limit:** per-region drawing is not done (`B99`).
 - Box drawing and block elements are drawn half a pixel wider than their ink, so
   that two neighbours meet at a fractional cell width.
 - At most one frame every 16 ms, and no drawing while `?2026` is open — the
@@ -431,7 +431,7 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   (`platform::pager`). An `info` toast names the new tab (`Scrollback viewer`):
   the keys there belong to the pager, so nothing else on screen says what it is.
   **limit:** the snapshot is text, `SGR` and links — no images; a snapshot is a
-  photograph, edits land nowhere; macOS still `M-Y`.
+  photograph, edits land nowhere; macOS still `B97`.
 - Copy-mode (`copy_mode`, `Ctrl+Shift+[`, the chord toggles): the modal
   keyboard selection, tmux-style — the keyboard of the tab belongs to the mode
   and the **child sees no key** while it lasts (the chords stay with the app,
@@ -580,7 +580,7 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   `0600` and checks `SO_PEERCRED`, and it never deletes a file that is not its
   own. The socket itself is the `platform` seam (one capability, not a `#[cfg]`
   in the protocol code); **limit:** only the Linux implementation exists (a named
-  pipe is `M-X`), and the self test asks the seam before checking a socket's
+  pipe is `B96`), and the self test asks the seam before checking a socket's
   permissions, so a system without one reports no failure.
 - `--dump-to` and `SIGUSR1` give the same view with no socket.
 - One instance per PID file: `tools/devkill.sh` kills that PID, checking
@@ -596,10 +596,10 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   clipboard rides `XWayland` — where there is none, there is none
   ([`LIMITATIONS.md`](LIMITATIONS.md), `LIM7`).
 - Windows 10/11 opens a window, draws and runs ConPTY, measured on 2026-11-22 in
-  the Windows 10 21H2 guest (`M-X`). **limit:** the port is minimal — no debug
+  the Windows 10 21H2 guest (`B96`). **limit:** the port is minimal — no debug
   socket, no last words on close, no child cwd for the title, no macOS build
-  (`M-Y`), and nothing ships for Windows yet: no package, no runner, no signing
-  (`M-Z`). Details in [`PORTABILITY.md`](PORTABILITY.md).
+  (`B97`), and nothing ships for Windows yet: no package, no runner, no signing
+  (`B98`). Details in [`PORTABILITY.md`](PORTABILITY.md).
 - Installer: the `tortty` command, menu entry, icon, `--prefix`, `--check`,
   `--uninstall`. **limit:** `--from-release` needs an asset published in GitHub
   Releases; there is none yet, so `./install.sh` is the path today.

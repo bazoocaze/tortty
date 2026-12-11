@@ -171,5 +171,5 @@ A checkout asks for the version of its own `Cargo.toml`; a piped script cannot,
 so it takes the tag from the redirect of `/releases/latest` and installs the
 newest release. That is the one difference between the two forms — everything
 after the download is the same code. macOS and Windows are
-not in the matrix yet: they are new targets (`M-X`/`M-Y` of
-`docs/BACKLOG.md`, with signing in `M-Z`): a target nobody has exercised yet.
+not in the matrix yet: they are new targets (`B96`/`B97` of
+`docs/BACKLOG.md`, with signing in `B98`): a target nobody has exercised yet.

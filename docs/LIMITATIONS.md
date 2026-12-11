@@ -89,13 +89,13 @@ entry leaves here and goes to [`HISTORY.md`](HISTORY.md).
   session on 2026-11-03 the window received no frame — Vulkan blew the present
   timeout and GL returned success without painting a pixel. Whoever runs confined
   binds `/dev/dri`, which presents for real ([`DEBUG.md`](DEBUG.md)); the backend
-  failover is `M-AA`.
+  failover is `B95`.
 
 ### Windows
 
 The port is the window, the GPU and ConPTY; everything else is answered by the seam
 with the reason, one line each, and the analysis is in
-[`PORTABILITY.md`](PORTABILITY.md) (`M-X`). What a user meets as a limit:
+[`PORTABILITY.md`](PORTABILITY.md) (`B96`). What a user meets as a limit:
 
 - **LIM9 · The child's last words are not printed.** Closing the pty is
   `ClosePseudoConsole`, and a Unix signal has no equivalent — the farewell a program
@@ -111,7 +111,7 @@ with the reason, one line each, and the analysis is in
   the executable is console-subsystem, so `--selftest`, `--version` and the `GPU:`
   line exist — the very output used to validate the port — and the console comes
   with them (`start /min "" tortty.exe` minimizes it). Choosing per-run instead of
-  per-build is the open question in `M-X`.
+  per-build is the open question in `B96`.
 - **LIM12 · The tab title falls back to the program name.** There is no `/proc`, so the
   cwd of the program in front of the pty is not known.
 
@@ -154,7 +154,7 @@ promise.
 - **LIM22 · No IME: whoever types CJK cannot type.** Composition is not done
   (`winit::Ime` exists on every target), so a Japanese, Chinese or Korean user has no
   way to enter text — it is not one resource less, it is the primary function missing
-  in that language (`M-F`).
+  in that language (`B93`).
 - **LIM23 · `DECKPAM` is tracked, not honored**: `ESC =`/`ESC >` set and clear the mode
   (`DECRQM` 66 answers it, `DECSTR`/`RIS` clear it) and the keypad keeps sending what
   the key is — a digit with NumLock on, the navigation key with it off. The programs

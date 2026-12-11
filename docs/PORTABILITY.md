@@ -6,8 +6,8 @@ Pango/cairo/fontconfig and no interpreter. What exists today is
 [`FEATURES.md`](FEATURES.md).
 
 This document is the **analysis** of each target; it is not a queue. The queue is
-[`BACKLOG.md`](BACKLOG.md): Windows is `M-X`, macOS is `M-Y` and the signing is
-`M-Z`.
+[`BACKLOG.md`](BACKLOG.md): Windows is `B96`, macOS is `B97` and the signing is
+`B98`.
 
 ## Why this route answers the original question
 
@@ -56,7 +56,7 @@ is what the next section records. macOS has none.
 
 Measured on 2026-11-16, with the seam in place: a build for Windows stops with
 **one** error instead of 35, and for macOS with **one** instead of 4. That error is
-the `compile_error!` naming `M-X`/`M-Y`. Note what the 4 macOS errors were — they
+the `compile_error!` naming `B96`/`B97`. Note what the 4 macOS errors were — they
 are the reason the implementation is named `linux` and not `unix`: `libc::ucred`
 and `SO_PEERCRED` do not exist there, and `winit::platform::x11` is not compiled
 either. **macOS is not a free ride for being a unix.**

@@ -104,8 +104,8 @@ jobs:
       # never proves a test ran there, and Linux is the only tested one
       # (docs/PORTABILITY.md). `tortty-core` knows no window, pty, GPU
       # or clock, so a system call reaching the core breaks on every target. The app
-      # is checked where it has an implementation (Windows, `M-X`); for macOS, which
-      # has none (`M-Y`), the proof is `tools/platform-gate.sh`, which reads the
+      # is checked where it has an implementation (Windows, `B96`); for macOS, which
+      # has none (`B97`), the proof is `tools/platform-gate.sh`, which reads the
       # `compile_error!` guard instead of compiling `winit`+`wgpu` for a target that
       # cannot ship — measured 2026-11-22, that check was ~20 s of a ~46 s step.
       # Last because it is the slowest step and the least likely to fail.

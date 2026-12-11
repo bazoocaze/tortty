@@ -34,7 +34,7 @@
 //! (`windows.rs`, enough to open the window, draw and run the shell through
 //! ConPTY) whose facts are unmeasured until it runs in the Windows VM — the debug
 //! socket as a named pipe, `SIGHUP` and the child cwd are the capabilities it does
-//! not answer yet. macOS stays `M-Y` in `docs/BACKLOG.md`; the analysis of each is
+//! not answer yet. macOS stays `B97` in `docs/BACKLOG.md`; the analysis of each is
 //! in `docs/PORTABILITY.md`.
 
 #[cfg(target_os = "linux")]
@@ -54,7 +54,7 @@ pub use x11::install as install_error_guard;
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 compile_error!(
-    "tortty has no `platform` implementation for this target: Linux and Windows have one (Windows minimal, measured on 2026-11-22), macOS is M-Y in docs/BACKLOG.md (analysis in docs/PORTABILITY.md)"
+    "tortty has no `platform` implementation for this target: Linux and Windows have one (Windows minimal, measured on 2026-11-22), macOS is B97 in docs/BACKLOG.md (analysis in docs/PORTABILITY.md)"
 );
 
 /// The window icon, from the same drawing the installer puts in the theme.

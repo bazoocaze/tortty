@@ -17,7 +17,7 @@
 #      `2r`, and the text showed double spacing with the cursor far from the
 #      prompt.
 #
-# If `wgpu` cannot present (the `M-AA` case under a sandbox), step 1 fails
+# If `wgpu` cannot present (the `B95` case under a sandbox), step 1 fails
 # here — before, that only showed up as "the window opened and stayed dead".
 set -u
 
@@ -160,7 +160,7 @@ s.sendall((json.dumps({"cmd": "write", "data": "\r\nCHANGED"}) + "\n").encode())
 json.loads(f.readline())
 PY
 # `state` summary for the diagnosis: separates "the app did not draw" from
-# "it drew and the surface did not present" (the M-AA symptom)
+# "it drew and the surface did not present" (the B95 symptom)
 state_summary() {
     python3 - "$SOCK" <<'PY'
 import json, socket, sys

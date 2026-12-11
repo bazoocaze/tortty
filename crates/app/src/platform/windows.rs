@@ -68,7 +68,7 @@ pub fn temp_delete_allowed(path: &Path) -> bool {
 fn unsupported() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        "the debug socket is not implemented on Windows yet (a named pipe, M-X): \
+        "the debug socket is not implemented on Windows yet (a named pipe, B96): \
          it is Linux-only for now",
     )
 }
@@ -129,7 +129,7 @@ impl Listener {
     /// `#[cfg]` in the feature code, one honest answer here.
     pub fn bind(path: &Path) -> Result<Listener, String> {
         Err(format!(
-            "{}: the debug socket is not implemented on Windows yet (a named pipe, M-X)",
+            "{}: the debug socket is not implemented on Windows yet (a named pipe, B96)",
             path.display()
         ))
     }

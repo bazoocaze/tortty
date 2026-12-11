@@ -17,8 +17,7 @@ reading; only README.md is for humans.
   id when it is queued, a `LIMITATIONS` reason when it is accepted. It owns no
   fact: it points, it does not restate.
 - `docs/BACKLOG.md` — the queue: the work not started or in progress (id
-  `B<number>`, the old `M-*`, each with trigger and cost) and the rules of the
-  queue.
+  `B<number>`, each with trigger and cost) and the rules of the queue.
 - `docs/BENCHMARKS.md` — **the only place with numbers** for throughput, parse,
   drawing and footprint (with date, governor and condition). The other docs cite
   the fact in one sentence and link.
