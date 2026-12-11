@@ -87,9 +87,10 @@ entry leaves here and goes to [`HISTORY.md`](HISTORY.md).
   other matter: under an Xvfb of its own llvmpipe draws
   (`tools/render-check.sh` passes without `/dev/dri`), but in the owner's confined
   session on 2026-11-03 the window received no frame — Vulkan blew the present
-  timeout and GL returned success without painting a pixel. Whoever runs confined
-  binds `/dev/dri`, which presents for real ([`DEBUG.md`](DEBUG.md)); the backend
-  failover is `B95`.
+  timeout and GL returned success without painting a pixel. Both present through
+  `MIT-SHM`, which a private IPC namespace refuses, so whoever runs confined binds
+  `/dev/dri` (DRI3 passes the frame by file descriptor) or shares the IPC namespace
+  — measured, with the A/B in [`DEBUG.md`](DEBUG.md).
 
 ### Windows
 

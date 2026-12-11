@@ -3,7 +3,7 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
-## 2026-12-10 — the frame of the sandbox goes through shared memory (`B95`)
+## 2026-12-10 — the frame of the sandbox goes through shared memory (`B95` dropped)
 
 - In the owner's sandbox the six colours of `mockups/b95-probe` stayed black; outside it the same llvmpipe painted them. The frame reaches the X server through `MIT-SHM`, and `bwrap --unshare-ipc` puts the client in a private IPC namespace, so the server answers `BadAccess` on `XShmAttach` (130, minor 1). A 40-line C probe: the attach is refused, the copy paints.
 - The same `bwrap` without that flag — still no `/dev/dri` — paints on both backends: EGL and the Vulkan WSI present through the segment, GLX (`kitty`, `glxgears`), Java2D and GTK/cairo send the pixels through the protocol.
