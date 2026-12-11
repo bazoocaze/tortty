@@ -2416,9 +2416,10 @@ impl Renderer {
             self.avisou_skip = true;
             eprintln!(
                 "tortty: the surface is not presenting (timeout/occluded) — the app draws, but \
-                 the frame does not reach the screen. A confined environment without a visible \
-                 GPU usually looks like this: check /dev/dri, and bind the GPU device into a \
-                 container; see docs/DEBUG.md"
+                 the frame does not reach the screen. A confined environment takes two things \
+                 away: the GPU device (check /dev/dri, bind it into the container) and shared \
+                 memory with the X server (a private IPC namespace refuses MIT-SHM); see \
+                 docs/DEBUG.md"
             );
         }
         FrameOutcome::Skipped
