@@ -620,6 +620,10 @@ impl Layout {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Item {
     Copy,
+    /// `B100`: the picture under the pointer, as the bytes it arrived with.
+    CopyImage,
+    /// `B100`: only the part of it the view shows.
+    CopyVisible,
     Paste,
     OpenLink,
     NewTab,
@@ -637,6 +641,8 @@ impl Item {
     pub fn label(self) -> &'static str {
         match self {
             Item::Copy => "Copy",
+            Item::CopyImage => "Copy image",
+            Item::CopyVisible => "Copy visible part",
             Item::Paste => "Paste",
             Item::OpenLink => "Open link",
             Item::NewTab => "New tab",
@@ -657,6 +663,31 @@ impl Item {
 ///
 /// The grid's (`M-V`), where the pointer is on a cell of the screen.
 pub static GRID_MENU: [Item; 4] = [Item::Copy, Item::Paste, Item::OpenLink, Item::NewTab];
+
+/// The grid's rows for one click: the four that are always there, plus the
+/// picture ones where the pointer found a picture (`B100`).
+///
+/// `picture` is whether the view shows **all** of it: "Copy visible part" only
+/// exists when the answer is no, because a row that would copy the same pixels as
+/// the one above it is a row that teaches nothing. And a row that cannot act is
+/// left out rather than greyed — the box is as tall as its list.
+#[must_use]
+pub fn grid_rows(picture: Option<bool>) -> Vec<Item> {
+    let mut items = GRID_MENU.to_vec();
+    let Some(whole) = picture else {
+        return items;
+    };
+    // right after `Copy`, which is where a reader looks for a copy
+    let at = items
+        .iter()
+        .position(|i| *i == Item::Copy)
+        .map_or(0, |i| i + 1);
+    items.insert(at, Item::CopyImage);
+    if !whole {
+        items.insert(at + 1, Item::CopyVisible);
+    }
+    items
+}
 /// A workspace card's, hung from the pointer (the sidebar is not made of cells).
 pub static CARD_MENU: [Item; 5] = [
     Item::NewWorkspace,
@@ -693,7 +724,7 @@ pub struct Menu {
     pub rect: Rect,
     pub rows: Vec<Slot>,
     /// The rows it lists, in the order it lists them.
-    pub items: &'static [Item],
+    pub items: Vec<Item>,
 }
 
 impl Menu {
@@ -703,7 +734,7 @@ impl Menu {
     /// the flip on the bottom and the left edge: a menu with rows nobody can
     /// reach is worse than no menu.
     #[must_use]
-    pub fn build(m: Metrics, items: &'static [Item], anchor: Anchor, at: (f64, f64)) -> Menu {
+    pub fn build(m: Metrics, items: &[Item], anchor: Anchor, at: (f64, f64)) -> Menu {
         let text = items
             .iter()
             .map(|i| i.label().chars().count())
@@ -755,7 +786,7 @@ impl Menu {
         Menu {
             rect: [left, top, width, height],
             rows: rows_slot,
-            items,
+            items: items.to_vec(),
         }
     }
 
@@ -855,6 +886,40 @@ mod tests {
             },
         );
         assert_eq!(s.hit(), Hit::Menu);
+    }
+
+    /// The two picture rows exist only where there is a picture, and the row for
+    /// the visible part only where the view cuts something off.
+    #[test]
+    fn a_picture_adds_its_rows_to_the_grid_menu() {
+        use super::{grid_rows, Item};
+        assert_eq!(grid_rows(None), super::GRID_MENU.to_vec());
+        assert_eq!(
+            grid_rows(Some(true)),
+            [
+                Item::Copy,
+                Item::CopyImage,
+                Item::Paste,
+                Item::OpenLink,
+                Item::NewTab
+            ]
+        );
+        assert_eq!(
+            grid_rows(Some(false)),
+            [
+                Item::Copy,
+                Item::CopyImage,
+                Item::CopyVisible,
+                Item::Paste,
+                Item::OpenLink,
+                Item::NewTab
+            ]
+        );
+        // and the box grows to the widest label it now lists
+        let rows = grid_rows(Some(false));
+        let menu = Menu::build(metrics(), &rows, Anchor::Pointer, (100.0, 100.0));
+        assert_eq!(menu.rows.len(), rows.len());
+        assert_eq!(menu.rect[2], (17.0 + 2.0 * MENU_GUTTER_X) * 10.0);
     }
 
     #[test]

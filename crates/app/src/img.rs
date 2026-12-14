@@ -1,9 +1,13 @@
-//! PNG decoding, the one place that turns bytes into RGBA8.
+//! Bytes <-> pixels, the one place that turns one into the other.
 //!
-//! Two callers, two very different sources: the kitty graphics protocol (a
-//! program sends a PNG and the picture goes to the screen) and the window icon
-//! (a PNG that travels inside the binary, decoded once before the window opens).
-//! The decoder is the same, so it lives here instead of being written twice.
+//! Three callers, three different sources: the kitty graphics protocol (a
+//! program sends a PNG, raw RGBA or a sixel and the picture goes to the screen),
+//! the window icon (a PNG that travels inside the binary, decoded once before the
+//! window opens) and the clipboard (`B100`, which takes a picture back out of the
+//! screen as a PNG). The codec is the same, so it lives here instead of being
+//! written twice.
+
+use tortty_core::graphics::{Format, Image};
 
 /// PNG → `(width, height, RGBA8)`. The core carries no decoder on purpose: a
 /// picture from the wire is the app's business.
@@ -45,9 +49,105 @@ pub fn decode_png(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((pw, ph, out))
 }
 
+/// One rectangle's bytes → RGBA8. `f=100` carries its own size in the PNG header,
+/// so `width`/`height` are only a hint for it — the core reads the same header,
+/// and the two agreeing is what keeps a picture from being drawn as its corner.
+pub fn decode_pixels(
+    format: Format,
+    data: &[u8],
+    width: u32,
+    height: u32,
+    background: [u8; 3],
+) -> Option<(u32, u32, Vec<u8>)> {
+    let (w, h) = (width as usize, height as usize);
+    match format {
+        Format::Png => decode_png(data),
+        _ if width == 0 || height == 0 => None,
+        Format::Rgba => {
+            let need = w * h * 4;
+            (data.len() >= need).then(|| (width, height, data[..need].to_vec()))
+        },
+        Format::Rgb => {
+            let need = w * h * 3;
+            if data.len() < need {
+                return None;
+            }
+            let mut out = Vec::with_capacity(w * h * 4);
+            for px in data[..need].as_chunks::<3>().0 {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            Some((width, height, out))
+        },
+        // `P2=0` draws the terminal's own background behind the picture;
+        // `P2=1` leaves it transparent, so the text behind shows through
+        Format::Sixel => sixel(data, Some(background), width, height),
+        Format::SixelAlpha => sixel(data, None, width, height),
+    }
+}
+
+/// A sixel stream → RGBA8 (`B3`). The picture's own raster is what counts; the
+/// `width`/`height` the core measured are the same numbers, so a stream whose
+/// walk disagrees with them is not drawn at all.
+fn sixel(
+    data: &[u8],
+    under: Option<[u8; 3]>,
+    width: u32,
+    height: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let raster = tortty_core::sixel::decode(data, under, (width, height), u32::MAX)?;
+    if (raster.width, raster.height) != (width, height) {
+        return None;
+    }
+    Some((raster.width, raster.height, raster.rgba))
+}
+
+/// The first frame of a picture as RGBA8, in whatever format it arrived: the
+/// clipboard takes the picture out, the renderer puts it on the screen, and both
+/// want the same bytes.
+#[must_use]
+pub fn rgba(img: &Image, background: [u8; 3]) -> Option<(u32, u32, Vec<u8>)> {
+    decode_pixels(img.format, &img.data, img.width, img.height, background)
+}
+
+/// The rectangle `at` of an RGBA8 raster — `(x, y, width, height)` in pixels. A
+/// rectangle that leaves the raster is refused rather than clamped.
+#[must_use]
+pub fn crop(
+    width: u32,
+    height: u32,
+    px: &[u8],
+    at: (u32, u32, u32, u32),
+) -> Option<(u32, u32, Vec<u8>)> {
+    let (x, y, w, h) = at;
+    if w == 0 || h == 0 || x.checked_add(w)? > width || y.checked_add(h)? > height {
+        return None;
+    }
+    let stride = width as usize * 4;
+    let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+    for row in y..y + h {
+        let from = row as usize * stride + x as usize * 4;
+        out.extend_from_slice(&px[from..from + w as usize * 4]);
+    }
+    Some((w, h, out))
+}
+
+/// RGBA8 → PNG bytes, for handing the picture to another program.
+#[must_use]
+pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().ok()?;
+        writer.write_image_data(rgba).ok()?;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod checks_img {
-    use super::decode_png;
+    use super::{crop, decode_png, encode_png};
 
     /// A 2x2 PNG of the given shape. `trns` is the transparent colour of the
     /// format (RGB or gray), which the decoder is expected to turn into alpha.
@@ -159,5 +259,34 @@ mod checks_img {
             out,
             [0x10, 0x20, 0x30, 0xff, 0x40, 0x50, 0x60, 0xff].repeat(2)
         );
+    }
+
+    #[test]
+    fn a_picture_leaves_as_the_png_it_was() {
+        // what the clipboard hands over is decoded by other programs with the
+        // same decoder: the round trip is the contract
+        let px: Vec<u8> = (0..3 * 2 * 4).map(|i| (i * 7) as u8).collect();
+        let png = encode_png(3, 2, &px).expect("encodes");
+        let (w, h, back) = decode_png(&png).expect("decodes");
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(back, px);
+    }
+
+    #[test]
+    fn a_crop_takes_the_rows_and_columns_it_names() {
+        // 3x2, each pixel one byte: 0 1 2 / 3 4 5
+        let px: Vec<u8> = (0..6u8).flat_map(|v| [v, 0, 0, 255]).collect();
+        let (w, h, out) = crop(3, 2, &px, (1, 0, 2, 2)).expect("inside the raster");
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(
+            out,
+            [1, 0, 0, 255, 2, 0, 0, 255, 4, 0, 0, 255, 5, 0, 0, 255]
+        );
+        assert!(
+            crop(3, 2, &px, (2, 0, 2, 1)).is_none(),
+            "past the right edge"
+        );
+        assert!(crop(3, 2, &px, (0, 1, 1, 2)).is_none(), "past the bottom");
+        assert!(crop(3, 2, &px, (0, 0, 0, 1)).is_none(), "nothing to take");
     }
 }

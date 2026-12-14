@@ -22,6 +22,11 @@ portable-pty = "0.9"
 serde_json = "1"
 # text only: `default-features = false` drops image support (tiff/png/jpeg)
 arboard = { version = "3.7", default-features = false }
+# `image/png` on the clipboard (`B100`), also without the `image` feature: the
+# bytes are a PNG we already have, so the crate only has to carry them. Both
+# crates live side by side because they own different selections — `arboard` the
+# PRIMARY, this one the CLIPBOARD when the thing being copied is a picture.
+clipboard-rs = { version = "0.3.6", default-features = false }
 rustybuzz = "0.20.1"
 
 [target.'cfg(unix)'.dependencies]

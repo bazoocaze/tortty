@@ -266,6 +266,16 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   the screen, what `chafa --size` can be forced to do) is cut to the cells there
   are, and its source rectangle with it: the part that fits is drawn, in
   proportion, and the placement never claims rows or columns beyond the grid.
+- **The picture goes back out through the clipboard** (`B100`): a right click over
+  a picture adds `Copy image` — the bytes that arrived, which for `f=100` already
+  are a PNG, so nothing is re-encoded — and, where the view cuts something off or
+  the placement shows a crop, `Copy visible part`, the source rectangle on screen,
+  encoded from the decoded pixels. Both rows exist only where there is a picture
+  under the pointer (and the second only where it would differ from the first),
+  and the paste is `image/png` on the CLIPBOARD, owned by `clipboard-rs` while
+  `arboard` keeps the PRIMARY. **limit:** a picture drawn through `U=1`
+  placeholder cells has no rectangle of its own, so a click does not find it;
+  and LIM29 — above 16 MB the picture does not fit one X property transfer.
 - A picture above **8.5 M px** is refused before it is stored, and the ceiling is
   the same for every protocol: the bytes say nothing about what they expand to,
   and the app decodes the picture into `w × h × 4` before a pixel is drawn

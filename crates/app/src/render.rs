@@ -18,7 +18,7 @@ use tortty_core::term::{sanitize_title, Progress};
 use tortty_core::{Color, Span, Term};
 use winit::window::Window;
 
-use crate::img::decode_png;
+use crate::img::decode_pixels;
 
 use crate::atlas::{bind_atlas, globals_buffer, globals_layout, Atlas};
 use crate::glyph::{self, Fonts};
@@ -2701,59 +2701,6 @@ fn paint(
         blit(canvas, full, step.at, step.replace, (w, h), &px);
     }
     true
-}
-
-/// One rectangle's bytes → RGBA8. `f=100` carries its own size in the PNG header,
-/// so `width`/`height` are only a hint for it — the core reads the same header,
-/// and the two agreeing is what keeps a picture from being drawn as its corner.
-fn decode_pixels(
-    format: tortty_core::graphics::Format,
-    data: &[u8],
-    width: u32,
-    height: u32,
-    background: [u8; 3],
-) -> Option<(u32, u32, Vec<u8>)> {
-    use tortty_core::graphics::Format;
-    let (w, h) = (width as usize, height as usize);
-    match format {
-        Format::Png => decode_png(data),
-        _ if width == 0 || height == 0 => None,
-        Format::Rgba => {
-            let need = w * h * 4;
-            (data.len() >= need).then(|| (width, height, data[..need].to_vec()))
-        },
-        Format::Rgb => {
-            let need = w * h * 3;
-            if data.len() < need {
-                return None;
-            }
-            let mut out = Vec::with_capacity(w * h * 4);
-            for px in data[..need].as_chunks::<3>().0 {
-                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
-            }
-            Some((width, height, out))
-        },
-        // `P2=0` draws the terminal's own background behind the picture;
-        // `P2=1` leaves it transparent, so the text behind shows through
-        Format::Sixel => sixel(data, Some(background), width, height),
-        Format::SixelAlpha => sixel(data, None, width, height),
-    }
-}
-
-/// A sixel stream → RGBA8 (`B3`). The picture's own raster is what counts; the
-/// `width`/`height` the core measured are the same numbers, so a stream whose
-/// walk disagrees with them is not drawn at all.
-fn sixel(
-    data: &[u8],
-    under: Option<[u8; 3]>,
-    width: u32,
-    height: u32,
-) -> Option<(u32, u32, Vec<u8>)> {
-    let raster = tortty_core::sixel::decode(data, under, (width, height), u32::MAX)?;
-    if (raster.width, raster.height) != (width, height) {
-        return None;
-    }
-    Some((raster.width, raster.height, raster.rgba))
 }
 
 /// Paints one rectangle into the canvas at `at`, clipped to the image. `replace`

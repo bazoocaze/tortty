@@ -207,6 +207,55 @@ impl Placement {
             part(y.saturating_add(height), full.1),
         ]
     }
+
+    /// The part of the **source** this placement puts on screen, in image pixels:
+    /// the `crop` narrowed by whatever falls outside the view of `cols` x `rows`
+    /// cells. `dx`/`dy` — the pixel nudge inside the first cell — are not
+    /// counted, so the rectangle is exact to the cell. Nothing visible is a zero
+    /// width.
+    #[must_use]
+    pub fn visible(&self, cols: u16, rows: u16) -> (u32, u32, u32, u32) {
+        let (x, y, w, h) = self.crop;
+        let span_c = u64::from(self.cols.max(1));
+        let span_r = u64::from(self.rows.max(1));
+        // the destination, in cells, that the view does not cut away
+        let top = self.line.max(0);
+        let bottom = self
+            .line
+            .saturating_add(i32::try_from(span_r).unwrap_or(i32::MAX))
+            .min(i32::from(rows));
+        let left = u32::from(self.col);
+        let right = left
+            .saturating_add(u32::from(self.cols.max(1)))
+            .min(u32::from(cols));
+        if bottom <= top || right <= left {
+            return (x, y, 0, 0);
+        }
+        let seen_r = bottom - top;
+        let off_r = top - self.line;
+        let off_c = left - u32::from(self.col);
+        let seen_c = i64::from(right) - i64::from(left);
+        // the visible fraction of the destination is the visible fraction of the
+        // crop: `c`/`r` place the whole crop across those cells
+        let part = |start: u32, len: u32, off: u64, of: u64, seen: u64| -> (u32, u32) {
+            #[allow(clippy::cast_possible_truncation)] // bounded by `len`
+            let at = start.saturating_add((u64::from(len) * off / of) as u32);
+            #[allow(clippy::cast_possible_truncation)]
+            let size = (u64::from(len) * seen / of) as u32;
+            (at, size.max(1))
+        };
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)] // `seen_*` > 0
+        let (sx, sw) = part(x, w, u64::from(off_c), span_c, seen_c as u64);
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+        let (sy, sh) = part(
+            y,
+            h,
+            u64::try_from(off_r).unwrap_or(0),
+            span_r,
+            seen_r as u64,
+        );
+        (sx, sy, sw, sh)
+    }
 }
 
 /// A transmission by file/temp/shared-memory (`B1`): what the app must load.
@@ -302,6 +351,26 @@ impl Graphics {
     #[must_use]
     pub fn placements(&self) -> &[Placement] {
         &self.placements
+    }
+
+    /// The placement drawn at this screen cell, as a click sees it: the one the
+    /// painter puts on top — the highest `z`, and among equals the one placed
+    /// last. A virtual placement (`U=1`) has no position of its own and is never
+    /// found here; it is drawn where its `U+10EEEE` cells are.
+    #[must_use]
+    pub fn placement_at(&self, col: u16, line: i32) -> Option<&Placement> {
+        self.placements
+            .iter()
+            .filter(|p| !p.placeholder)
+            .filter(|p| {
+                let right = i32::from(p.col) + i32::from(p.cols.max(1));
+                let bottom = p.line.saturating_add(i32::from(p.rows.max(1)));
+                i32::from(col) >= i32::from(p.col)
+                    && i32::from(col) < right
+                    && line >= p.line
+                    && line < bottom
+            })
+            .max_by_key(|p| p.z)
     }
 
     /// The virtual placement (`U=1`) a placeholder cell asks for: the one whose
@@ -1907,6 +1976,64 @@ mod checks_graphics {
         assert_eq!((p.col, p.line, p.cols, p.rows), (2, 1, 3, 2));
         let out = g.handle(b"Ga=p,i=404", (0, 0), cell(), (80, 24));
         assert_eq!(out.responses, [b"Gi=404;ENOENT".to_vec()]);
+    }
+
+    /// A click lands on the picture the painter puts on top, and the part that
+    /// leaves the terminal is the `crop` narrowed by the edge of the view.
+    #[test]
+    fn a_click_finds_the_top_picture_and_the_visible_part_of_its_crop() {
+        let mut g = Graphics::new();
+        g.handle(
+            format!("Ga=T,f=32,s=100,v=50,i=5;{}", b64(&vec![7u8; 100 * 50 * 4])).as_bytes(),
+            (0, 0),
+            cell(),
+            (80, 24),
+        );
+        // 3x2 cells at (4,2), showing 80x30 of the source, `z=1`
+        g.handle(
+            b"Ga=p,i=5,c=3,r=2,x=10,y=10,w=80,h=30,z=1",
+            (4, 2),
+            cell(),
+            (80, 24),
+        );
+        let low = g.placement_at(4, 2).expect("a picture here");
+        assert_eq!(low.z, 1);
+        assert_eq!(low.visible(80, 24), (10, 10, 80, 30), "whole crop in view");
+        // the same image again, 2 cells over, in front of the first one
+        g.handle(b"Ga=p,i=5,p=2,c=2,r=1,z=2", (5, 3), cell(), (80, 24));
+        let top = g.placement_at(5, 3).expect("the two overlap here");
+        assert_eq!((top.z, top.id), (2, 2), "the higher z is the one on top");
+        assert_eq!(g.placement_at(4, 2).map(|p| p.z), Some(1), "only it here");
+        assert!(g.placement_at(20, 10).is_none(), "no picture there");
+        // a virtual placement has no position of its own, so a click never finds it
+        g.handle(b"Ga=p,U=1,i=5,p=3,c=1,r=1", (40, 10), cell(), (80, 24));
+        assert!(g.placement_at(40, 10).is_none());
+    }
+
+    #[test]
+    fn the_visible_part_is_the_crop_cut_by_the_edge_of_the_view() {
+        use super::Placement;
+        let at = |col, line, cols, rows| Placement {
+            image_id: 5,
+            id: 0,
+            z: 0,
+            col,
+            line,
+            cols,
+            rows,
+            dx: 0,
+            dy: 0,
+            crop: (10, 10, 80, 30),
+            placeholder: false,
+        };
+        // whole of it inside the view: the crop, unchanged
+        assert_eq!(at(4, 2, 3, 2).visible(80, 24), (10, 10, 80, 30));
+        // two of five columns cut by the right edge: two fifths of the width
+        assert_eq!(at(78, 2, 5, 2).visible(80, 24), (10, 10, 32, 30));
+        // two of four rows show at the bottom of the view: half the height
+        assert_eq!(at(4, 22, 3, 4).visible(80, 24), (10, 10, 80, 15));
+        // above the view: nothing to copy
+        assert_eq!(at(4, -5, 3, 2).visible(80, 24), (10, 10, 0, 0));
     }
 
     #[test]

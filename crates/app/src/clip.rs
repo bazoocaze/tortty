@@ -24,6 +24,9 @@ pub enum Wrote {
 
 pub struct Clip {
     board: Option<arboard::Clipboard>,
+    /// The other connection, made the first time a picture is copied: it serves
+    /// the CLIPBOARD from its own thread while the app runs.
+    picture: Option<clipboard_rs::ClipboardContext>,
     gone: bool,
 }
 
@@ -31,6 +34,7 @@ impl Clip {
     pub fn new() -> Clip {
         Clip {
             board: None,
+            picture: None,
             gone: false,
         }
     }
@@ -72,6 +76,21 @@ impl Clip {
             return self.text();
         }
         platform::primary_get(self.board()?)
+    }
+
+    /// CLIPBOARD, as `image/png`. The bytes are not touched: whoever encodes
+    /// them decides the pixels, and a program that already sent a PNG gets back
+    /// exactly the file it sent.
+    pub fn set_image(&mut self, png: &[u8]) -> Wrote {
+        use clipboard_rs::Clipboard as _;
+        if self.picture.is_none() {
+            self.picture = clipboard_rs::ClipboardContext::new().ok();
+        }
+        let ok = self
+            .picture
+            .as_ref()
+            .is_some_and(|board| board.set_buffer("image/png", png.to_vec()).is_ok());
+        self.note(ok)
     }
 
     pub fn set(&mut self, text: &str) -> Wrote {

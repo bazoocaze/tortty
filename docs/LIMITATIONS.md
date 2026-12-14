@@ -188,3 +188,9 @@ promise.
   the title is gone, and the protocol's answer is the app pushing and popping it.
   An app that sets one and does not restore it leaves the tab frozen
   ([`EXTERNALS.md`](EXTERNALS.md)).
+- **LIM29 · A picture reaches the clipboard up to 16 MB.** The X server takes one
+  property transfer per request (`maximum request size`, 16 777 212 bytes on the
+  servers measured), and neither clipboard crate implements `INCR` on the
+  **serving** side — `arboard` only reads it. A PNG past that is refused with a
+  notice instead of being copied into a clipboard that would paste nothing.
+  Measured: 14.4 MB served, 17.6 MB never arrives.

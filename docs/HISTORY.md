@@ -3,6 +3,19 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-13 — the picture leaves the screen (`B100`)
+
+- A right click over a picture offers `Copy image`: the bytes that arrived,
+  untouched — for `f=100` already a PNG, so the paste is byte-identical to the
+  file the child sent. `Copy visible part` appears only where the view cuts
+  something off or the placement carries a crop: the left half of
+  `tortty-64.png` came back 32×64, pixel for pixel. No picture, no rows.
+- `clipboard-rs` without its `image` feature carries `image/png` from
+  `set_buffer`: nothing new builds on Linux, and `arboard` keeps the PRIMARY,
+  so the two selections do not compete.
+- A PNG past 16 MB is refused: one X property transfer is the limit and neither
+  crate serves `INCR` (`LIM29`).
+
 ## 2026-12-10 — the frame of the sandbox goes through shared memory (`B95` dropped)
 
 - In the owner's sandbox the six colours of `mockups/b95-probe` stayed black; outside it the same llvmpipe painted them. The frame reaches the X server through `MIT-SHM`, and `bwrap --unshare-ipc` puts the client in a private IPC namespace, so the server answers `BadAccess` on `XShmAttach` (130, minor 1). A 40-line C probe: the attach is refused, the copy paints.

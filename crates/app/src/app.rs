@@ -150,6 +150,18 @@ const TOAST_LONG: Duration = Duration::from_secs(10);
 /// can invent one. The owner hears it from the box when a key asked for the
 /// copy, and from the log when nobody did.
 const CLIP_GONE: &str = "no clipboard in this session: it speaks X11, and there is no `DISPLAY`";
+/// The picture under the pointer went away between the click and the row: a
+/// program is free to `d=` or scroll it out while the menu is open.
+const IMAGE_GONE: &str = "the picture is no longer on the screen";
+/// The pixels the clipboard would carry are not there: a broken PNG, a sixel
+/// that never finished, bytes shorter than the size they announce.
+const IMAGE_UNDECODED: &str = "the picture did not decode";
+/// The X `maximum request size` on every server this was measured against
+/// (16 777 212 bytes). `clipboard-rs` serves a picture in one property transfer,
+/// so past this the bytes do not arrive and the paste finds nothing — refused
+/// here, where the owner can read why, instead of lost after a paste that did
+/// nothing (`B100`).
+const IMAGE_MAX: usize = 16 * 1024 * 1024;
 
 /// Text of the configuration notice (K13): what went wrong, and — on a reload —
 /// the fact the owner asks first: the running configuration did **not** change.
@@ -352,6 +364,40 @@ fn tally(t: &tortty_core::term::SyncTrace) -> String {
     format!(" — {out}")
 }
 
+/// What a right click found on the grid: the picture the painter put on top and
+/// the part of it the view is showing, both decided when the menu opens — the
+/// pointer moves afterwards, the picture and the rows do not.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+struct ImageTarget {
+    image_id: u32,
+    /// The source rectangle on screen, in image pixels.
+    visible: (u32, u32, u32, u32),
+    /// Whether that rectangle is the whole picture, which is what decides if
+    /// "Copy visible part" has anything of its own to offer.
+    whole: bool,
+}
+
+/// The PNG the clipboard will carry: the bytes that arrived, when they already
+/// are one and nothing has to be cut; a re-encoding otherwise. `at` is the
+/// rectangle of the source to keep, `None` for all of it.
+fn picture_png(
+    img: &tortty_core::graphics::Image,
+    at: Option<(u32, u32, u32, u32)>,
+    background: [u8; 3],
+) -> Result<(u32, u32, Vec<u8>), &'static str> {
+    use tortty_core::graphics::Format;
+    if at.is_none() && img.format == Format::Png {
+        return Ok((img.width, img.height, img.data.clone()));
+    }
+    let (w, h, px) = crate::img::rgba(img, background).ok_or(IMAGE_UNDECODED)?;
+    let (w, h, px) = match at {
+        Some(rect) => crate::img::crop(w, h, &px, rect).ok_or(IMAGE_GONE)?,
+        None => (w, h, px),
+    };
+    let png = crate::img::encode_png(w, h, &px).ok_or(IMAGE_UNDECODED)?;
+    Ok((w, h, png))
+}
+
 /// A context menu open at the pointer (`M-V`): which rows it lists, what it
 /// hangs from, and what it was opened **on**. The rows are [`chrome::Item`]s, so
 /// the grid's, a card's and a tab's menu are the same struct with a different
@@ -359,8 +405,9 @@ fn tally(t: &tortty_core::term::SyncTrace) -> String {
 struct MenuState {
     /// Where it was opened, in window px: the box hangs from here.
     at: (f64, f64),
-    /// The rows, in the order they are drawn and hit.
-    items: &'static [crate::chrome::Item],
+    /// The rows, in the order they are drawn and hit. Built per click: the two
+    /// picture rows exist only where there is a picture (`B100`).
+    items: Vec<crate::chrome::Item>,
     /// Whether the box hangs from a cell or from the pointer itself.
     anchor: crate::chrome::Anchor,
     /// The card or tab it acts on (the grid's menu, and the bar's strip, have no
@@ -368,6 +415,8 @@ struct MenuState {
     subject: Option<usize>,
     /// The `OSC 8` target under the pointer when it opened, if any.
     link: Option<String>,
+    /// The picture under the pointer when it opened, if any.
+    image: Option<ImageTarget>,
     /// Which rows were usable, decided once: they belong to the click.
     enabled: Vec<bool>,
     /// The row the pointer is on, for the highlight.
@@ -1295,20 +1344,23 @@ impl App {
     fn open_menu(&mut self, hit: crate::chrome::Hit) -> bool {
         use crate::chrome::Hit;
         let (px, py) = self.cursor_px;
-        let (items, anchor, subject) = match hit {
+        let (items, anchor, subject, image) = match hit {
             Hit::Card(i) => (
-                &crate::chrome::CARD_MENU[..],
+                crate::chrome::CARD_MENU.to_vec(),
                 crate::chrome::Anchor::Pointer,
                 Some(i),
+                None,
             ),
             Hit::Tab(i) => (
-                &crate::chrome::TAB_MENU[..],
+                crate::chrome::TAB_MENU.to_vec(),
                 crate::chrome::Anchor::Pointer,
                 Some(i),
+                None,
             ),
             Hit::Bar => (
-                &crate::chrome::BAR_MENU[..],
+                crate::chrome::BAR_MENU.to_vec(),
                 crate::chrome::Anchor::Pointer,
+                None,
                 None,
             ),
             // the strip is drawn on the grid: the menu it gets is the grid's, and
@@ -1319,10 +1371,12 @@ impl App {
                 {
                     return false;
                 }
+                let image = self.image_at(px, py);
                 (
-                    &crate::chrome::GRID_MENU[..],
+                    crate::chrome::grid_rows(image.map(|t| t.whole)),
                     crate::chrome::Anchor::Cell,
                     None,
+                    image,
                 )
             },
             // the notice dismisses itself, and an open menu is not a context
@@ -1346,11 +1400,33 @@ impl App {
             anchor,
             subject,
             link,
+            image,
             enabled,
             hover: None,
         });
         self.redraw();
         true
+    }
+
+    /// The picture under the pointer, with the part of it the view shows. The
+    /// answer belongs to the click: the pointer moves, and what was under it does
+    /// not follow.
+    fn image_at(&self, px: f64, py: f64) -> Option<ImageTarget> {
+        let tab = self.tabs.get(self.active)?;
+        let (col, row) = self.cell_at(px, py);
+        let col = u16::try_from(col).ok()?;
+        let line = i32::try_from(row).ok()?;
+        let term = &tab.term;
+        let placed = term.graphics.placement_at(col, line)?;
+        let img = term.graphics.images().get(&placed.image_id)?;
+        let cols = u16::try_from(term.cols).ok()?;
+        let rows = u16::try_from(term.rows).ok()?;
+        let visible = placed.visible(cols, rows);
+        Some(ImageTarget {
+            image_id: placed.image_id,
+            visible,
+            whole: visible == (0, 0, img.width, img.height),
+        })
     }
 
     /// Whether the pointer is over the grid's own area (not the sidebar, not the
@@ -1373,7 +1449,14 @@ impl App {
         match item {
             Item::Copy => self.selection_text().is_some_and(|t| !t.trim().is_empty()),
             Item::OpenLink => link,
-            Item::Paste | Item::NewTab | Item::NewWorkspace | Item::Rename => true,
+            // the picture rows are in the list only where a picture was under the
+            // pointer, so being listed is the answer
+            Item::CopyImage
+            | Item::CopyVisible
+            | Item::Paste
+            | Item::NewTab
+            | Item::NewWorkspace
+            | Item::Rename => true,
             // closing the last one closes the window (`I20`): that is a keyboard
             // decision, not one a menu row should make by accident
             Item::CloseTab => self.tabs.len() > 1,
@@ -1408,6 +1491,16 @@ impl App {
         let subject = state.subject;
         match item {
             Item::Copy => self.copy(),
+            Item::CopyImage => {
+                if let Some(target) = state.image {
+                    self.copy_image(&target, false);
+                }
+            },
+            Item::CopyVisible => {
+                if let Some(target) = state.image {
+                    self.copy_image(&target, true);
+                }
+            },
             Item::Paste => self.paste(),
             Item::OpenLink => {
                 if let Some(uri) = state.link {
@@ -1509,7 +1602,7 @@ impl App {
     fn menu_layout(&self) -> Option<crate::chrome::Menu> {
         self.menu_open
             .as_ref()
-            .map(|m| crate::chrome::Menu::build(self.chrome_metrics(), m.items, m.anchor, m.at))
+            .map(|m| crate::chrome::Menu::build(self.chrome_metrics(), &m.items, m.anchor, m.at))
     }
 
     /// The pointer is on the sidebar column (`B42`).
@@ -2694,6 +2787,56 @@ impl App {
             return;
         }
         self.copy_asked(&txt, "Copy");
+    }
+
+    /// `B100`: the picture under the pointer, on the clipboard as a PNG.
+    ///
+    /// The whole picture is the bytes that arrived, untouched — for `f=100` they
+    /// already are a PNG, and handing them over is the one path where what leaves
+    /// the terminal is what the program sent. The visible part is a crop, and a
+    /// crop is new pixels, so it is encoded here.
+    fn copy_image(&mut self, target: &ImageTarget, visible_only: bool) {
+        let bg = self
+            .renderer
+            .as_ref()
+            .map_or([0, 0, 0], |r| [r.bg.0, r.bg.1, r.bg.2]);
+        let out = match self
+            .tabs
+            .get(self.active)
+            .and_then(|t| t.term.graphics.images().get(&target.image_id))
+        {
+            Some(img) => picture_png(img, visible_only.then_some(target.visible), bg),
+            None => Err(IMAGE_GONE),
+        };
+        let (width, height, png) = match out {
+            Ok(png) => png,
+            Err(why) => {
+                self.toast("Copy image", why, Severity::Warn);
+                return;
+            },
+        };
+        if png.len() > IMAGE_MAX {
+            #[allow(clippy::cast_precision_loss)]
+            let mb = png.len() as f64 / (1024.0 * 1024.0);
+            self.toast(
+                "Copy image",
+                &format!("{mb:.1} MB is past the clipboard's limit of 16 MB"),
+                Severity::Err,
+            );
+            return;
+        }
+        let wrote = self.clip.set_image(&png);
+        if wrote == Wrote::Yes {
+            #[allow(clippy::cast_precision_loss)]
+            let mb = png.len() as f64 / (1024.0 * 1024.0);
+            self.toast(
+                "Image copied",
+                &format!("PNG {width}×{height}, {mb:.1} MB"),
+                Severity::Ok,
+            );
+        } else {
+            self.toast("Copy image", CLIP_GONE, Severity::Warn);
+        }
     }
 
     /// Ctrl+Shift+V: pastes from the CLIPBOARD.
@@ -6145,6 +6288,37 @@ fn drop_legacy_default(name: &str, idx: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The clipboard carries the file the program sent, not a re-encoding of it:
+    /// for `f=100` the bytes are already a PNG, and the copy is a passthrough. A
+    /// crop is new pixels, so it is encoded — and the size is the crop's.
+    #[test]
+    fn a_copy_hands_over_the_bytes_that_arrived_and_cuts_only_when_asked() {
+        use tortty_core::graphics::{Animation, Format, Image};
+        let px: Vec<u8> = (0..4 * 3 * 4).map(|i| (i * 5) as u8).collect();
+        let png = crate::img::encode_png(4, 3, &px).expect("encodes");
+        let img = Image {
+            id: 1,
+            version: 1,
+            width: 4,
+            height: 3,
+            format: Format::Png,
+            data: png.clone(),
+            frames: Vec::new(),
+            anim: Animation::default(),
+        };
+        let (w, h, whole) = picture_png(&img, None, [0, 0, 0]).expect("whole");
+        assert_eq!((w, h), (4, 3));
+        assert_eq!(whole, png, "the very bytes the child sent");
+        // half of it, by columns: two pixels wide, all three rows
+        let (w, h, cut) = picture_png(&img, Some((2, 0, 2, 3)), [0, 0, 0]).expect("cut");
+        assert_eq!((w, h), (2, 3));
+        let (dw, dh, back) = crate::img::decode_png(&cut).expect("decodes");
+        assert_eq!((dw, dh), (2, 3));
+        assert_ne!(back, px, "a crop is not the whole picture");
+        // a rectangle outside the picture is refused, not clamped
+        assert!(picture_png(&img, Some((3, 0, 4, 3)), [0, 0, 0]).is_err());
+    }
 
     /// `Shift` is the escape a child cannot take: every button comes back to us,
     /// while `Alt` only takes the left one (`B88`, `B5`).
