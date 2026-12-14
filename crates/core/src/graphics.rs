@@ -210,20 +210,22 @@ impl Placement {
 
     /// The part of the **source** this placement puts on screen, in image pixels:
     /// the `crop` narrowed by whatever falls outside the view of `cols` x `rows`
-    /// cells. `dx`/`dy` — the pixel nudge inside the first cell — are not
-    /// counted, so the rectangle is exact to the cell. Nothing visible is a zero
-    /// width.
+    /// cells carrying `view_off` lines of history — the view shows the buffer
+    /// lines from `−view_off` to `rows − view_off`, so a picture inside the
+    /// history (`line < 0`) is only out of the view past that. `dx`/`dy` — the
+    /// pixel nudge inside the first cell — are not counted, so the rectangle is
+    /// exact to the cell. Nothing visible is a zero width.
     #[must_use]
-    pub fn visible(&self, cols: u16, rows: u16) -> (u32, u32, u32, u32) {
+    pub fn visible(&self, cols: u16, rows: u16, view_off: usize) -> (u32, u32, u32, u32) {
         let (x, y, w, h) = self.crop;
         let span_c = u64::from(self.cols.max(1));
         let span_r = u64::from(self.rows.max(1));
         // the destination, in cells, that the view does not cut away
-        let top = self.line.max(0);
-        let bottom = self
-            .line
-            .saturating_add(i32::try_from(span_r).unwrap_or(i32::MAX))
-            .min(i32::from(rows));
+        let view_top = -i64::try_from(view_off).unwrap_or(i64::MAX);
+        let top = i64::from(self.line).max(view_top);
+        let bottom = i64::from(self.line)
+            .saturating_add(i64::try_from(span_r).unwrap_or(i64::MAX))
+            .min(i64::from(rows) - view_top);
         let left = u32::from(self.col);
         let right = left
             .saturating_add(u32::from(self.cols.max(1)))
@@ -231,10 +233,10 @@ impl Placement {
         if bottom <= top || right <= left {
             return (x, y, 0, 0);
         }
-        let seen_r = bottom - top;
-        let off_r = top - self.line;
-        let off_c = left - u32::from(self.col);
-        let seen_c = i64::from(right) - i64::from(left);
+        let seen_r = u64::try_from(bottom - top).unwrap_or(0);
+        let off_r = u64::try_from(top - i64::from(self.line)).unwrap_or(0);
+        let off_c = u64::from(left - u32::from(self.col));
+        let seen_c = u64::try_from(i64::from(right) - i64::from(left)).unwrap_or(0);
         // the visible fraction of the destination is the visible fraction of the
         // crop: `c`/`r` place the whole crop across those cells
         let part = |start: u32, len: u32, off: u64, of: u64, seen: u64| -> (u32, u32) {
@@ -244,16 +246,8 @@ impl Placement {
             let size = (u64::from(len) * seen / of) as u32;
             (at, size.max(1))
         };
-        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)] // `seen_*` > 0
-        let (sx, sw) = part(x, w, u64::from(off_c), span_c, seen_c as u64);
-        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-        let (sy, sh) = part(
-            y,
-            h,
-            u64::try_from(off_r).unwrap_or(0),
-            span_r,
-            seen_r as u64,
-        );
+        let (sx, sw) = part(x, w, off_c, span_c, seen_c);
+        let (sy, sh) = part(y, h, off_r, span_r, seen_r);
         (sx, sy, sw, sh)
     }
 }
@@ -1998,7 +1992,11 @@ mod checks_graphics {
         );
         let low = g.placement_at(4, 2).expect("a picture here");
         assert_eq!(low.z, 1);
-        assert_eq!(low.visible(80, 24), (10, 10, 80, 30), "whole crop in view");
+        assert_eq!(
+            low.visible(80, 24, 0),
+            (10, 10, 80, 30),
+            "whole crop in view"
+        );
         // the same image again, 2 cells over, in front of the first one
         g.handle(b"Ga=p,i=5,p=2,c=2,r=1,z=2", (5, 3), cell(), (80, 24));
         let top = g.placement_at(5, 3).expect("the two overlap here");
@@ -2027,13 +2025,29 @@ mod checks_graphics {
             placeholder: false,
         };
         // whole of it inside the view: the crop, unchanged
-        assert_eq!(at(4, 2, 3, 2).visible(80, 24), (10, 10, 80, 30));
+        assert_eq!(at(4, 2, 3, 2).visible(80, 24, 0), (10, 10, 80, 30));
         // two of five columns cut by the right edge: two fifths of the width
-        assert_eq!(at(78, 2, 5, 2).visible(80, 24), (10, 10, 32, 30));
+        assert_eq!(at(78, 2, 5, 2).visible(80, 24, 0), (10, 10, 32, 30));
         // two of four rows show at the bottom of the view: half the height
-        assert_eq!(at(4, 22, 3, 4).visible(80, 24), (10, 10, 80, 15));
+        assert_eq!(at(4, 22, 3, 4).visible(80, 24, 0), (10, 10, 80, 15));
         // above the view: nothing to copy
-        assert_eq!(at(4, -5, 3, 2).visible(80, 24), (10, 10, 0, 0));
+        assert_eq!(at(4, -5, 3, 2).visible(80, 24, 0), (10, 10, 0, 0));
+        // the same picture inside the history, a view that carries it: what the
+        // view shows, the copy sees; what the view does not show, it cuts
+        assert_eq!(at(4, -5, 3, 2).visible(80, 24, 5), (10, 10, 80, 30));
+        assert_eq!(
+            at(4, -5, 3, 2).visible(80, 24, 2),
+            (10, 10, 0, 0),
+            "above the view"
+        );
+        // six rows from line −5: a view carrying 4 lines shows rows −4..0 of it,
+        // one line of the picture above the cut, five of the six inside
+        assert_eq!(at(4, -5, 3, 6).visible(80, 24, 4), (10, 15, 80, 25));
+        assert_eq!(
+            at(4, -5, 3, 6).visible(80, 24, 0),
+            (10, 35, 80, 5),
+            "only row 0 on screen"
+        );
     }
 
     #[test]

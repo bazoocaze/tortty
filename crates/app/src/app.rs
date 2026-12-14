@@ -377,6 +377,30 @@ struct ImageTarget {
     whole: bool,
 }
 
+/// The picture a click sees under the cell `(col, view_row)`, with the part of
+/// it the view shows.
+///
+/// The click speaks viewport rows and `placement.line` speaks buffer lines
+/// (negative once the picture scrolls into the history); the painter bridges
+/// the two with `view_off` (`line + view_off`), so the click subtracts it —
+/// the row the pointer sits on is `view_off` rows below the line the picture
+/// lives on.
+fn image_target(term: &Term, view_off: usize, col: usize, view_row: usize) -> Option<ImageTarget> {
+    let col = u16::try_from(col).ok()?;
+    let off = i32::try_from(view_off).unwrap_or(i32::MAX);
+    let line = i32::try_from(view_row).ok()?.saturating_sub(off);
+    let placed = term.graphics.placement_at(col, line)?;
+    let img = term.graphics.images().get(&placed.image_id)?;
+    let cols = u16::try_from(term.cols).ok()?;
+    let rows = u16::try_from(term.rows).ok()?;
+    let visible = placed.visible(cols, rows, view_off);
+    Some(ImageTarget {
+        image_id: placed.image_id,
+        visible,
+        whole: visible == (0, 0, img.width, img.height),
+    })
+}
+
 /// The PNG the clipboard will carry: the bytes that arrived, when they already
 /// are one and nothing has to be cut; a re-encoding otherwise. `at` is the
 /// rectangle of the source to keep, `None` for all of it.
@@ -1414,19 +1438,7 @@ impl App {
     fn image_at(&self, px: f64, py: f64) -> Option<ImageTarget> {
         let tab = self.tabs.get(self.active)?;
         let (col, row) = self.cell_at(px, py);
-        let col = u16::try_from(col).ok()?;
-        let line = i32::try_from(row).ok()?;
-        let term = &tab.term;
-        let placed = term.graphics.placement_at(col, line)?;
-        let img = term.graphics.images().get(&placed.image_id)?;
-        let cols = u16::try_from(term.cols).ok()?;
-        let rows = u16::try_from(term.rows).ok()?;
-        let visible = placed.visible(cols, rows);
-        Some(ImageTarget {
-            image_id: placed.image_id,
-            visible,
-            whole: visible == (0, 0, img.width, img.height),
-        })
+        image_target(&tab.term, tab.view_off, col, row)
     }
 
     /// Whether the pointer is over the grid's own area (not the sidebar, not the
@@ -6318,6 +6330,60 @@ mod tests {
         assert_ne!(back, px, "a crop is not the whole picture");
         // a rectangle outside the picture is refused, not clamped
         assert!(picture_png(&img, Some((3, 0, 4, 3)), [0, 0, 0]).is_err());
+    }
+
+    /// The click speaks viewport rows and `placement.line` speaks buffer lines
+    /// (negative once the picture scrolls into the history). A picture the view
+    /// pulled up by `view_off` is found where the painter drew it (`line +
+    /// view_off`), not where its buffer line sits.
+    #[test]
+    fn a_click_finds_the_picture_where_the_view_shows_it() {
+        fn b64(data: &[u8]) -> String {
+            const T: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut s = String::new();
+            for c in data.chunks(3) {
+                let n = u32::from(c[0]) << 16
+                    | u32::from(*c.get(1).unwrap_or(&0)) << 8
+                    | u32::from(*c.get(2).unwrap_or(&0));
+                s.push(char::from(T[(n >> 18) as usize & 63]));
+                s.push(char::from(T[(n >> 12) as usize & 63]));
+                s.push(char::from(if c.len() > 1 {
+                    T[(n >> 6) as usize & 63]
+                } else {
+                    b'='
+                }));
+                s.push(char::from(if c.len() > 2 {
+                    T[n as usize & 63]
+                } else {
+                    b'='
+                }));
+            }
+            s
+        }
+        let mut t = Term::new(20, 6);
+        t.feed(b"\x1b[2;3H");
+        let px = vec![9u8; 4 * 6 * 4];
+        t.feed(format!("\x1b_Ga=T,f=32,s=4,v=6,i=1,c=2,r=2;{}\x1b\\", b64(&px)).as_bytes());
+        t.feed(b"\n\n\n\n\n\n\n\n");
+        // `C=0` (the default) walks the cursor past the picture, so 8 lines fed
+        // from the bottom scroll 6: the picture lives on lines −5..−3, and the
+        // view pulls it back to rows 1..2
+        let target = image_target(&t, 6, 2, 1).expect("the pointer finds the picture");
+        assert_eq!(target.visible, (0, 0, 4, 6), "the whole source is in view");
+        assert!(target.whole);
+        assert!(
+            image_target(&t, 6, 2, 2).is_some(),
+            "the second drawn row too"
+        );
+        assert!(
+            image_target(&t, 6, 2, 5).is_none(),
+            "below the drawn rows there is text, not the picture"
+        );
+        assert!(
+            image_target(&t, 0, 2, 1).is_none(),
+            "without the view the pointer's row is text, not the picture's line"
+        );
     }
 
     /// `Shift` is the escape a child cannot take: every button comes back to us,

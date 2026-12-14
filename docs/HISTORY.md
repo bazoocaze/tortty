@@ -3,6 +3,17 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-14 — the click reads where the view draws (`B100`)
+
+- The right click lost the picture the moment the view carried history: the
+  painter draws `line + view_off`, the click asked `placement_at` with the raw
+  viewport row — over a `pi` picture the menu answered only on the rows where
+  the two boxes still overlapped, and scrolling moved one and not the other.
+  `image_target` now subtracts `view_off`, and `Placement::visible` takes it
+  too — it cut every `line < 0` as off view, so `Copy visible part` offered an
+  empty rectangle over the same picture. A feed test holds the picture in the
+  history and clicks where the view draws it; no display.
+
 ## 2026-12-13 — the picture leaves the screen (`B100`)
 
 - A right click over a picture offers `Copy image`: the bytes that arrived,
