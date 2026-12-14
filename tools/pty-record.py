@@ -54,9 +54,9 @@ def scan(buf):
     """Yield (start, end, kind, body) for every escape in buf."""
     i, n = 0, len(buf)
     while i < n - 1:
-        if buf[i] != 0x1B:
-            i += 1
-            continue
+        i = buf.find(0x1B, i)
+        if i < 0:
+            break
         c = buf[i + 1]
         if c == 0x5B:  # CSI
             j = i + 2
