@@ -536,7 +536,9 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   carries the **whole cell**, the codepoints of a grapheme cluster included, so a
   family emoji comes back composed instead of as its first face).
   **limit:** a photograph, not the process — a new shell starts in the same
-  directory and the previous programs are gone.
+  directory and the previous programs are gone — and the photograph has no
+  pictures in it: the escapes that would draw one stay out of the snapshot, so
+  after a restore there is nothing for `B100` to copy.
 - One owner of the state: the window that opens the session holds a `flock` on
   `state.lock`, and that is the one that restores, applies the remembered
   geometry and writes. A window that finds the lock taken is a **scratch**
