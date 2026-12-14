@@ -161,7 +161,7 @@ const IMAGE_UNDECODED: &str = "the picture did not decode";
 /// so past this the bytes do not arrive and the paste finds nothing — refused
 /// here, where the owner can read why, instead of lost after a paste that did
 /// nothing (`B100`).
-const IMAGE_MAX: usize = 16 * 1024 * 1024;
+const IMAGE_MAX: usize = 16_777_212;
 
 /// Text of the configuration notice (K13): what went wrong, and — on a reload —
 /// the fact the owner asks first: the running configuration did **not** change.

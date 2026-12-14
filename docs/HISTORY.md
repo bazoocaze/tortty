@@ -13,6 +13,9 @@ activity, title included, counted as whitespace-separated tokens.
   too — it cut every `line < 0` as off view, so `Copy visible part` offered an
   empty rectangle over the same picture. A feed test holds the picture in the
   history and clicks where the view draws it; no display.
+- `IMAGE_MAX` is the measured `maximum request size` (16 777 212), not the
+  rounded 16 MiB: four bytes between them would still have been copied into a
+  clipboard that pastes nothing.
 
 ## 2026-12-13 — the picture leaves the screen (`B100`)
 
