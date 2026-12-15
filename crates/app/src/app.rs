@@ -234,6 +234,17 @@ pub(crate) fn state_use(
     (geometry, geometry && owner)
 }
 
+/// `B101`: the width a session starts with — the saved one when the session
+/// restores the layout (the owner), the default for a scratch window (`B46`),
+/// whose content is its own.
+#[must_use]
+fn initial_side(read_layout: bool, remembered: Option<&crate::state::State>) -> usize {
+    match (read_layout, remembered) {
+        (true, Some(s)) => s.side,
+        _ => crate::chrome::SIDE_DEFAULT,
+    }
+}
+
 /// Bytes in hex (the socket's `keys` verb returns this to check the encoder).
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -4477,11 +4488,11 @@ impl App {
             .collect();
         let remembered = crate::state::load();
         let maximized = remembered.as_ref().is_some_and(|s| s.geometry.maximized);
-        // `B101`: the sidebar width rides with the window state; the window
-        // that comes back may not fit the width it left with
-        let remembered_side = remembered
-            .as_ref()
-            .map_or(crate::chrome::SIDE_DEFAULT, |s| s.side);
+        // `B101`: the sidebar width rides with the window state — but only for
+        // the session that restores the layout (the owner). A second window is
+        // a scratch one (`B46`): it opens where the last was, with content of
+        // its own, and the width is content.
+        let remembered_side = initial_side(read_layout, remembered.as_ref());
         // the layout of the last session (`M-I`): only the owner has one, and a
         // probe (`--cmd`) opens a single tab of its own
         self.restore = remembered
@@ -6482,6 +6493,25 @@ fn drop_legacy_default(name: &str, idx: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `B101`: a saved width rides with the state only for the session that
+    /// restores the layout; a scratch window (`B46`) starts at the default.
+    #[test]
+    fn the_saved_width_belongs_to_the_session_that_restores_the_layout() {
+        // stand-in state: only `side` matters here
+        let remembered = Some(crate::state::State {
+            geometry: crate::state::Geometry::default(),
+            side: 55,
+            layout: None,
+        });
+        assert_eq!(initial_side(true, remembered.as_ref()), 55);
+        assert_eq!(
+            initial_side(false, remembered.as_ref()),
+            crate::chrome::SIDE_DEFAULT
+        );
+        assert_eq!(initial_side(true, None), crate::chrome::SIDE_DEFAULT);
+        assert_eq!(initial_side(false, None), crate::chrome::SIDE_DEFAULT);
+    }
 
     /// The clipboard carries the file the program sent, not a re-encoding of it:
     /// for `f=100` the bytes are already a PNG, and the copy is a passthrough. A
