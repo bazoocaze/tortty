@@ -3,14 +3,6 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
-## 2026-12-15 — the scratch window keeps its own width
-
-- `geometry_initial` read the sidebar width from `window.json` beside the
-  window geometry, so a second window (`B46`: no layout restore) started with
-  the main session's width. `initial_side` now applies the saved width only
-  when the session restores the layout; the scratch window starts at
-  `SIDE_DEFAULT`.
-
 ## 2026-12-14 — the divider folds its drag into one resize per frame
 
 - Each motion event ran a full `apply_size` (`resize_keep`, pty resize,
