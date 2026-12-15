@@ -3,6 +3,14 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-14 — dimmer divider, resize cursor on hover
+
+- The divider's line was the full foreground — the starkest white on the
+  screen. It is the ink pulled 30% towards the background now, 55% while the
+  pointer stands on it or drags it, and the cursor becomes the resize arrow on
+  both. Proven by pixel and by `XFixesGetCursorImage`: 64 idle, 118 hovered,
+  a second glyph over the line that lasts the drag.
+
 ## 2026-12-14 — the sidebar resizes, the selection searches (`B101`, `B102`)
 
 - `B101`: a one-cell divider between the sidebar and the grid — a vertical

@@ -14,7 +14,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
-use winit::window::{UserAttentionType, Window, WindowId};
+use winit::window::{CursorIcon, UserAttentionType, Window, WindowId};
 
 use crate::cli::Options;
 use crate::clip::{Clip, Wrote};
@@ -2151,6 +2151,7 @@ impl App {
             self.chrome_hover = now;
             self.ask_frame();
         }
+        self.update_divider_cursor();
         // the open menu's lit row follows the pointer (`B82`): the row under it,
         // nothing while it stands on the box's gutter or on a row that cannot be
         // used, and whatever the arrows picked when it is outside the box
@@ -2311,6 +2312,7 @@ impl App {
                     crate::chrome::Hit::Divider => {
                         self.divider_drag = btn == crate::mouse::LEFT;
                         self.held = None;
+                        self.update_divider_cursor();
                         return;
                     },
                     _ => {},
@@ -2570,6 +2572,7 @@ impl App {
         self.card_walk = None;
         self.scroll_drag = false;
         self.divider_drag = false;
+        self.update_divider_cursor();
     }
 
     /// Terminal mouse: press sets the anchor, drag becomes selection, release
@@ -2605,6 +2608,7 @@ impl App {
                     // `B101`: a press on the divider resizes the sidebar
                     Hit::Divider => {
                         self.divider_drag = true;
+                        self.update_divider_cursor();
                         return;
                     },
                     _ => {},
@@ -3717,6 +3721,7 @@ impl App {
             tabs: tabs.as_deref(),
             sidebar: sidebar.as_deref(),
             cards_off: self.card_off,
+            divider_hover: self.divider_drag || self.chrome_hover == crate::chrome::Hit::Divider,
             links: self.mods.control_key(),
             copy: self.copy.is_some(),
             search: search.as_ref(),
@@ -5849,11 +5854,33 @@ fn menu_hover(now: crate::chrome::Hit, in_box: bool, enabled: &[bool]) -> MenuLi
     }
 }
 
+impl App {
+    /// `B101`: the divider shows the horizontal-resize arrow while the pointer
+    /// stands on it and while the resize drag lasts; anywhere else the cursor
+    /// is the window's default. The window owns no other cursor.
+    fn update_divider_cursor(&self) {
+        let Some(w) = self.window.as_ref() else {
+            return;
+        };
+        let on = self.divider_drag || self.chrome_hover == crate::chrome::Hit::Divider;
+        w.set_cursor(if on {
+            CursorIcon::EwResize
+        } else {
+            CursorIcon::Default
+        });
+    }
+}
+
 fn hover_draws(was: crate::chrome::Hit, now: crate::chrome::Hit) -> bool {
     use crate::chrome::Hit;
     // a menu row is a button too (`B82`): the fill is on the row, so entering,
     // leaving and stepping between rows all ask for the frame
-    let on_button = |h: Hit| matches!(h, Hit::Tab(_) | Hit::Card(_) | Hit::MenuRow(_));
+    let on_button = |h: Hit| {
+        matches!(
+            h,
+            Hit::Tab(_) | Hit::Card(_) | Hit::MenuRow(_) | Hit::Divider
+        )
+    };
     was != now && (on_button(now) || on_button(was))
 }
 

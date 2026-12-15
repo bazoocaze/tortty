@@ -869,6 +869,7 @@ impl Renderer {
         sidebar: Option<&[WsCard]>,
         cards_off: usize,
         m: crate::chrome::Metrics,
+        divider_hover: bool,
     ) {
         let specs: Vec<crate::chrome::Tab<'_>> = tabs.map_or_default(|list| {
             list.iter()
@@ -886,23 +887,26 @@ impl Renderer {
         if let Some(cards) = sidebar {
             self.sidebar(cards, &layout);
         }
-        self.divider(m);
+        self.divider(m, divider_hover);
     }
 
     /// `B101`: the one-cell divider between the sidebar and the grid — a
-    /// vertical line in the grid's default foreground on the grid's own
-    /// background, from the bar's line to the last grid row. The background is
-    /// the surface clear; only the line is an instance.
-    fn divider(&mut self, m: crate::chrome::Metrics) {
+    /// vertical line in the grid's ink pulled towards its background (30% idle,
+    /// 55% while the pointer stands on it or drags it), from the bar's line to
+    /// the last grid row. The background is the surface clear; only the line
+    /// is an instance.
+    fn divider(&mut self, m: crate::chrome::Metrics, hovered: bool) {
         if m.side <= 0.0 || m.cw <= 0.0 {
             return;
         }
+        let base = self.color(Color::Default, self.bg);
         let ink = self.color(Color::Default, self.fg);
+        let line = toward(base, ink, if hovered { 0.55 } else { 0.30 });
         let width = (m.cw / 8.0).round().max(1.0);
         let x = -m.cw / 2.0 - width / 2.0;
         #[allow(clippy::cast_precision_loss)] // rows, far below 2^23
         let height = m.bar + m.rows as f32 * m.ch;
-        self.push_rect(x, -m.bar, width, height, [ink[0], ink[1], ink[2], 1.0]);
+        self.push_rect(x, -m.bar, width, height, [line[0], line[1], line[2], 1.0]);
     }
 
     /// The bar: one slot per tab, taken from the scene (`M-Q`) — the same rect
@@ -1949,6 +1953,7 @@ impl Renderer {
         );
     }
 
+    #[allow(clippy::too_many_lines)] // the frame walks grid then chrome in paint order; one flag more does not split it
     pub fn build(&mut self, f: &Frame<'_>) {
         let Frame {
             tab,
@@ -1967,6 +1972,7 @@ impl Renderer {
             search,
             menu,
             metrics,
+            ..
         } = *f;
         let cols = term.cols;
         // selection rectangle in the view (stuck to the screen); outside it
@@ -2057,7 +2063,7 @@ impl Renderer {
         self.build_images(f);
 
         // 2b) the chrome of this frame, laid out once (`M-Q`)
-        self.build_chrome(tabs, sidebar, cards_off, metrics);
+        self.build_chrome(tabs, sidebar, cards_off, metrics, f.divider_hover);
 
         // 2d) scrollbar: over the grid's right edge, under the cursor/toast
         self.scrollbar(f);
@@ -2971,6 +2977,9 @@ pub struct Frame<'a> {
     pub sidebar: Option<&'a [WsCard]>,
     /// First card of the sidebar list to draw (`B42`).
     pub cards_off: usize,
+    /// The pointer stands on the divider, or drags it (`B101`): the line
+    /// brightens and the cursor becomes the horizontal-resize arrow.
+    pub divider_hover: bool,
     /// Ctrl is held: the `OSC 8` links underline themselves.
     pub links: bool,
     /// Copy-mode owns the view: its wheel walks the history on purpose, so the

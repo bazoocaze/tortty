@@ -348,11 +348,13 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   the first card's top row, and the wheel over the column keeps working with the
   button held.
 - **The sidebar resizes** (`B101`): a one-cell divider between the cards and the
-  grid, a vertical line in the grid's default foreground on the grid's own
-  background, from the bar's line to the last row. Dragging it moves the sidebar
-  in whole cells — at least 16 cells for the sidebar and 40 columns for the grid
-  while the window has them — and every tab's pty follows the new grid. The width
-  lives in `window.json` with the window state and is fitted again on reload.
+  grid, a vertical line in the grid's ink pulled 30% towards its background,
+  from the bar's line to the last row. The line brightens to 55% and the cursor
+  becomes the horizontal-resize arrow while the pointer stands on it or drags it.
+  Dragging moves the sidebar in whole cells — at least 16 cells for the sidebar
+  and 40 columns for the grid while the window has them — and every tab's pty
+  follows the new grid. The width lives in `window.json` with the window state
+  and is fitted again on reload.
 - Title: OSC 0/2 as it arrives, else the cwd — `~` when the shell is at the home
   directory, `/` at the root, the last component anywhere else — else `tortty`;
   the window title mirrors the active tab. **limit:** an app that sets a title
