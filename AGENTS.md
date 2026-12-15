@@ -99,17 +99,6 @@ per category, in order).
   frees a line of the base. A test parses all four and requires every `Action`
   to be reachable on each system.
 - Comment and message explain **why**; no comment narrates the obvious.
-- Prose states the fact, and the fact carries its own authority: "the frame goes
-  through `MIT-SHM`", not "the cause is not the backend". Three shapes are banned
-  because they are the failure this rule exists for: the refuted hypothesis as the
-  frame of the section, a claim of measurement standing in for the number
-  ("measured:"), and an aside about who misread what — a correction names the error
-  once, in the commit body, and then states what holds. It applies to text written
-  from now on; old text is aligned on demand, in the commit that already touches the
-  file.
-- Where a metaphor would go, use the name the code already has (`XShmAttach`,
-  `MIT-SHM`, `BadAccess`): a metaphor has to be decoded, a name can be checked. Bold
-  marks the term the reader must not miss, not the pressure of the sentence.
 - When a decision has no precedent in the code, think of what the user of a
   terminal expects.
 - Use Conventional Commits (`<type>(<scope>): <description>`; types: feat, fix, chore, docs, style,
@@ -131,6 +120,19 @@ per category, in order).
   the before and after number in the same commit.
 - Every sequence implemented in the parser lands with a test in `tortty-core`
   (`#[test]` table at the end of the module, test name = what it guarantees).
+
+## Text style
+
+**Say what the code does, with the words the code uses.**
+
+- Write about the code. Use the words of the code.
+- Give the mechanism. Give the code names. Give the measured numbers.
+- Do not use metaphors.
+- Do not build a section around an idea that is not valid.
+- Do not write "measured:" without the number.
+- Do not write about the persons who made errors. If old text is wrong, write one sentence in the commit body.
+- Use bold type only for the important term.
+- These rules are for new text. Change old text only when you change its file.
 
 ## Quality: one command only
 
