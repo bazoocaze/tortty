@@ -562,7 +562,9 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   `--rows` never even try the lock, so a probe or `none` leaves the state of the
   hot session untouched.
 - Lifecycle: the window closes when the shell ends; `SIGUSR1` dumps,
-  `SIGTERM` dumps and exits cleanly, `--quit-after` for automation.
+  `SIGTERM` dumps and exits cleanly, `SIGHUP`/`SIGINT` exit cleanly without a
+  dump — all three exits save the session through `exiting`; `--quit-after` for
+  automation.
 - A file dropped on the window becomes its **path**, quoted for the shell and
   written into the child like a paste (bracketed when the child asked for it).
   The rule is the shell dialect's and lives in the core (`quote::posix`,

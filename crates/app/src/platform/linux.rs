@@ -314,9 +314,14 @@ fn chain(pid: u32) -> Vec<u32> {
     pids
 }
 
-/// `SIGUSR1` asked for a dump; `SIGTERM` asked for a clean exit (dump + close).
+/// `SIGUSR1` asked for a dump; `SIGTERM` for a clean exit with a dump;
+/// `SIGHUP`/`SIGINT` for a clean exit without one. The dump is the post-mortem
+/// of a kill; when the controlling terminal is gone (`SIGHUP`) or the shell was
+/// interrupted (`SIGINT`) it cannot be read, and the time goes to saving the
+/// session instead.
 static TRIGGER_DUMP: AtomicBool = AtomicBool::new(false);
 static TRIGGER_QUIT: AtomicBool = AtomicBool::new(false);
+static TRIGGER_QUIT_QUIET: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_dump(_: libc::c_int) {
     TRIGGER_DUMP.store(true, Ordering::Relaxed);
@@ -326,28 +331,41 @@ extern "C" fn on_quit(_: libc::c_int) {
     TRIGGER_QUIT.store(true, Ordering::Relaxed);
 }
 
-/// Installs `SIGUSR1`/`SIGTERM`. The handler only raises an `AtomicBool`:
-/// `store` is lock free and safe in a handler, and whoever acts is the event loop
-/// (which wakes up every 250 ms anyway).
+extern "C" fn on_quit_quiet(_: libc::c_int) {
+    TRIGGER_QUIT_QUIET.store(true, Ordering::Relaxed);
+}
+
+/// Installs `SIGUSR1`, `SIGTERM`, `SIGHUP` and `SIGINT`. The handler only raises
+/// an `AtomicBool`: `store` is lock free and safe in a handler, and whoever
+/// acts is the event loop (which wakes up every 250 ms anyway).
 ///
 /// `unsafe`: `signal(2)` swaps the process handler — there is no safe API for
 /// that, as with `SO_PEERCRED` above.
 #[allow(unsafe_code)]
 pub fn install_triggers() {
-    // SAFETY: `signal` installs a handler for two signal numbers; no memory is
-    // touched and the handler only stores into a static `AtomicBool`.
+    // SAFETY: `signal` installs handlers for four signal numbers; no memory is
+    // touched and each handler only stores into a static `AtomicBool`.
     unsafe {
         libc::signal(libc::SIGUSR1, on_dump as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_quit as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGHUP,
+            on_quit_quiet as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGINT,
+            on_quit_quiet as *const () as libc::sighandler_t,
+        );
     }
 }
 
-/// The triggers, read once each: `(dump, quit)`.
+/// The triggers, read once each: `(dump, quit, quit_without_dump)`.
 #[must_use]
-pub fn take_triggers() -> (bool, bool) {
+pub fn take_triggers() -> (bool, bool, bool) {
     (
         TRIGGER_DUMP.swap(false, Ordering::Relaxed),
         TRIGGER_QUIT.swap(false, Ordering::Relaxed),
+        TRIGGER_QUIT_QUIET.swap(false, Ordering::Relaxed),
     )
 }
 
@@ -652,7 +670,7 @@ mod checks_platform {
     fn the_triggers_are_read_once() {
         // the handlers are FFI; what is checkable without one is the readout
         let _ = take_triggers();
-        assert_eq!(take_triggers(), (false, false));
+        assert_eq!(take_triggers(), (false, false, false));
     }
 
     #[test]

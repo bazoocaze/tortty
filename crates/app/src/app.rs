@@ -6186,12 +6186,20 @@ impl ApplicationHandler<UserEvent> for App {
         }
 
         // the handler only raises the flag, whoever acts is here
-        let (dump, finish) = platform::take_triggers();
+        let (dump, finish, finish_quiet) = platform::take_triggers();
         if dump {
             self.dump();
         }
         if finish {
             self.dump();
+            self.exiting = true;
+            event_loop.exit();
+            return;
+        }
+        // `SIGHUP`/`SIGINT`: the same clean exit through `exiting` (layout,
+        // `last_words`, session saved), without the post-mortem — nobody can
+        // read it when the terminal is gone, and the save comes first
+        if finish_quiet {
             self.exiting = true;
             event_loop.exit();
             return;

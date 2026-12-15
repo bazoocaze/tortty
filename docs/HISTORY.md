@@ -3,6 +3,14 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-15 — SIGHUP and SIGINT exit without a dump
+
+- `install_triggers` now handles `SIGHUP` and `SIGINT` with the same
+  `AtomicBool` mechanism as `SIGTERM`, but without the post-mortem: a dump
+  written to a terminal that is gone cannot be read, and the save comes first.
+  `take_triggers` returns three flags. Checked on the bench: all three signals
+  write `window.json`; only `SIGTERM` writes the dump.
+
 ## 2026-12-14 — the divider folds its drag into one resize per frame
 
 - Each motion event ran a full `apply_size` (`resize_keep`, pty resize,
