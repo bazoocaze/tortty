@@ -3,6 +3,15 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-14 — the divider folds its drag into one resize per frame
+
+- Each motion event ran a full `apply_size` (`resize_keep`, pty resize,
+  reconfigure, frame) and kept the pointer position of its own moment. The
+  events queue and the divider walked behind the hand at one cell per frame
+  until it caught up. The drag marks the width now; `redraw` applies it once
+  per frame from the newest mark. Measured on the bench: a 20-cell drag in
+  350 ms had the divider on target 4 ms after the hand stopped.
+
 ## 2026-12-14 — dimmer divider, resize cursor on hover
 
 - The divider's line was the full foreground — the starkest white on the

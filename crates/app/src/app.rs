@@ -835,6 +835,10 @@ pub struct App {
     /// Dragging the divider between the sidebar and the grid (`B101`): the
     /// sidebar takes the pointer's cell width while this is on.
     divider_drag: bool,
+    /// `B101`: the width the pointer asks for, in cells, not yet applied. The
+    /// motion event only marks it; the frame applies it once, with the latest
+    /// mark — one reflow per frame, not one per motion event queued.
+    divider_want: Option<usize>,
     /// Sidebar width in cells (`B101`): `SIDE_DEFAULT` until the owner drags
     /// the divider, remembered in `window.json` and fitted to the window.
     side_cols: usize,
@@ -1005,6 +1009,7 @@ impl App {
             card_press: None,
             scroll_drag: false,
             divider_drag: false,
+            divider_want: None,
             side_cols: crate::chrome::SIDE_DEFAULT,
             consumed: None,
             rename: None,
@@ -2739,10 +2744,22 @@ impl App {
     /// `CONTENT_MIN` columns while the window has them.
     fn divider_drag_to(&mut self, x: f64) {
         let (cw, _ch, pad) = self.cell_metrics();
+        self.divider_want = Some(crate::chrome::side_at(x, pad, cw));
+        // the frame applies it (`apply_divider`): the queued motion events then
+        // cost a mark each, and the divider jumps to the newest one
+        self.ask_frame();
+    }
+
+    /// `B101`: applies the width the drag marked, once per frame. Called from
+    /// `redraw`, so a burst of motion events between two frames folds into one
+    /// reflow at the newest target instead of one reflow per event.
+    fn apply_divider(&mut self) {
+        let Some(want) = self.divider_want.take() else {
+            return;
+        };
         let Some(r) = self.renderer.as_ref() else {
             return;
         };
-        let want = crate::chrome::side_at(x, pad, cw);
         let next = crate::chrome::side_fit(want, r.config.width as f32, r.pad, r.fonts.cw);
         if next == self.side_cols {
             return;
@@ -2750,7 +2767,6 @@ impl App {
         self.side_cols = next;
         let (w, h) = (r.config.width, r.config.height);
         self.apply_size(w, h);
-        self.ask_frame();
     }
 
     /// Reorder drag on the sidebar (`B49`): while the button is held on a card,
@@ -3693,6 +3709,7 @@ impl App {
 
     fn redraw(&mut self) {
         self.drain();
+        self.apply_divider();
         self.clamp_cards();
         let blink = self.blink();
         let toast = self.toast_text();
