@@ -10,6 +10,9 @@ activity, title included, counted as whitespace-separated tokens.
   pointer stands on it or drags it, and the cursor becomes the resize arrow on
   both. Proven by pixel and by `XFixesGetCursorImage`: 64 idle, 118 hovered,
   a second glyph over the line that lasts the drag.
+- A review round after it: the hover value is answered on every motion, the
+  workspace switch re-answers it under a still pointer, and focus loss or the
+  pointer leaving ends the drags — divider and scrollbar alike.
 
 ## 2026-12-14 — the sidebar resizes, the selection searches (`B101`, `B102`)
 

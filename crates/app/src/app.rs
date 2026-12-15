@@ -2148,9 +2148,9 @@ impl App {
         // *changed* answer asks for the frame — motion itself never redraws
         let now = self.chrome_hit();
         if hover_draws(self.chrome_hover, now) {
-            self.chrome_hover = now;
             self.ask_frame();
         }
+        self.chrome_hover = now;
         self.update_divider_cursor();
         // the open menu's lit row follows the pointer (`B82`): the row under it,
         // nothing while it stands on the box's gutter or on a row that cannot be
@@ -5051,6 +5051,12 @@ impl App {
             let s = w.inner_size();
             self.apply_size(s.width, s.height);
         }
+        // `B101`: the chrome moved under a still pointer — the sidebar may be
+        // gone from under it — so the drags end here, the hover is re-answered,
+        // and the arrow goes with it
+        self.release_chrome_drags();
+        self.chrome_hover = self.chrome_hit();
+        self.update_divider_cursor();
         // the card of the workspace now in front has to be in sight (`B42`): the
         // keyboard can enter one the column is not showing
         self.reveal_card(self.ws_idx);
@@ -6077,6 +6083,16 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.on_cursor_moved(position.x, position.y);
             },
+            WindowEvent::CursorLeft { .. } => {
+                // nothing is hovered with the pointer gone, and a drag whose
+                // release lands outside would run on under a still pointer
+                let was = self.chrome_hover;
+                self.chrome_hover = crate::chrome::Hit::Grid;
+                self.release_chrome_drags();
+                if hover_draws(was, crate::chrome::Hit::Grid) {
+                    self.ask_frame();
+                }
+            },
             WindowEvent::MouseInput { state, button, .. } => {
                 self.on_mouse_input(state, button);
             },
@@ -6091,6 +6107,12 @@ impl ApplicationHandler<UserEvent> for App {
             },
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                if !focused {
+                    // the button may come up outside the window, or never: a
+                    // drag left running would keep resizing and scrolling
+                    // under a still pointer
+                    self.release_chrome_drags();
+                }
                 // the window came back with a tab on screen: the mark that was
                 // waiting for the user starts its 800 ms now, not when the
                 // notification arrived — otherwise it would be gone before they
@@ -6588,6 +6610,8 @@ mod tests {
         // crossing onto a button, and from one button to another
         assert!(hover_draws(grid, tab0));
         assert!(hover_draws(grid, card0));
+        assert!(hover_draws(grid, Hit::Divider), "the divider brightens");
+        assert!(hover_draws(Hit::Divider, grid), "and dims back");
         assert!(hover_draws(tab0, tab1), "a different button is a change");
         assert!(hover_draws(tab0, card0));
         // leaving: the tint must come back off
