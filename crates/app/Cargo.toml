@@ -27,6 +27,8 @@ arboard = { version = "3.7", default-features = false }
 # crates live side by side because they own different selections — `arboard` the
 # PRIMARY, this one the CLIPBOARD when the thing being copied is a picture.
 clipboard-rs = { version = "0.3.6", default-features = false }
+# `B102`: the search term in the URL — already in `Cargo.lock` through `arboard`
+percent-encoding = "2"
 rustybuzz = "0.20.1"
 
 [target.'cfg(unix)'.dependencies]

@@ -355,6 +355,7 @@ fn window_state() -> Result<(), String> {
     };
     let full = state::State {
         geometry: g,
+        side: crate::chrome::SIDE_DEFAULT,
         layout: Some(layout.clone()),
     };
     state::save_to(&file, &full);

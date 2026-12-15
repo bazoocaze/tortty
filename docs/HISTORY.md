@@ -3,6 +3,17 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-14 — the sidebar resizes, the selection searches (`B101`, `B102`)
+
+- `B101`: a one-cell divider between the sidebar and the grid — a vertical
+  line in the grid's default foreground on its background — drags the sidebar
+  in cells: at least 16 for it and 40 columns left to the grid while the window
+  has them. The width persists in `window.json` and is fitted on reload.
+- `B102`: a right click with a selection of up to 80 characters adds
+  `Search web`, opening `https://google.com/search?q=<percent-encoded>`; runs of
+  whitespace, selected line breaks included, collapse to one space. No word
+  cap; the engine is fixed in the code, for now.
+
 ## 2026-12-14 — the click reads where the view draws (`B100`)
 
 - The right click lost the picture the moment the view carried history: the

@@ -401,6 +401,28 @@ fn image_target(term: &Term, view_off: usize, col: usize, view_row: usize) -> Op
     })
 }
 
+/// `B102`: the most characters a selection may have to become a web search; a
+/// longer selection is not a query and the row is left out.
+const SEARCH_MAX_CHARS: usize = 80;
+
+/// `B102`: the query a selection becomes: its runs of whitespace — the newline
+/// between selected lines included — collapsed to one space. `None` when it has
+/// no word, or passes [`SEARCH_MAX_CHARS`] characters.
+fn search_query(sel: &str) -> Option<String> {
+    let q = sel.split_whitespace().collect::<Vec<_>>().join(" ");
+    if q.is_empty() || q.chars().count() > SEARCH_MAX_CHARS {
+        return None;
+    }
+    Some(q)
+}
+
+/// `B102`: the URL the browser opens — the term percent-encoded in Google's
+/// query, the engine fixed in the code.
+fn search_url(query: &str) -> String {
+    let enc = percent_encoding::utf8_percent_encode(query, percent_encoding::NON_ALPHANUMERIC);
+    format!("https://google.com/search?q={enc}")
+}
+
 /// The PNG the clipboard will carry: the bytes that arrived, when they already
 /// are one and nothing has to be cut; a re-encoding otherwise. `at` is the
 /// rectangle of the source to keep, `None` for all of it.
@@ -441,6 +463,8 @@ struct MenuState {
     link: Option<String>,
     /// The picture under the pointer when it opened, if any.
     image: Option<ImageTarget>,
+    /// `B102`: the query the selection gave, when it fits a search.
+    search: Option<String>,
     /// Which rows were usable, decided once: they belong to the click.
     enabled: Vec<bool>,
     /// The row the pointer is on, for the highlight.
@@ -808,6 +832,12 @@ pub struct App {
     /// Dragging the scrollbar (`M-M`): the press started on the strip, so the
     /// motion belongs to the view and not to the selection.
     scroll_drag: bool,
+    /// Dragging the divider between the sidebar and the grid (`B101`): the
+    /// sidebar takes the pointer's cell width while this is on.
+    divider_drag: bool,
+    /// Sidebar width in cells (`B101`): `SIDE_DEFAULT` until the owner drags
+    /// the divider, remembered in `window.json` and fitted to the window.
+    side_cols: usize,
     /// Last key eaten by a local shortcut: its release does not go to the
     /// child (the kitty protocol reports releases, and an eaten shortcut must
     /// not become `CSI ...:3u`).
@@ -974,6 +1004,8 @@ impl App {
             bar_press: None,
             card_press: None,
             scroll_drag: false,
+            divider_drag: false,
+            side_cols: crate::chrome::SIDE_DEFAULT,
             consumed: None,
             rename: None,
             card_click: None,
@@ -1179,10 +1211,11 @@ impl App {
         cards
     }
 
-    /// Sidebar width in px (0 with a single workspace — I7).
+    /// Sidebar width in px (0 with a single workspace — I7): the cards are
+    /// `side_cols` cells and the divider one more (`B101`).
     fn side_w(&self, cw: f32) -> f32 {
         if self.ws_count() > 1 {
-            cw * 18.0
+            cw * (self.side_cols as f32 + 1.0)
         } else {
             0.0
         }
@@ -1368,11 +1401,12 @@ impl App {
     fn open_menu(&mut self, hit: crate::chrome::Hit) -> bool {
         use crate::chrome::Hit;
         let (px, py) = self.cursor_px;
-        let (items, anchor, subject, image) = match hit {
+        let (items, anchor, subject, image, search) = match hit {
             Hit::Card(i) => (
                 crate::chrome::CARD_MENU.to_vec(),
                 crate::chrome::Anchor::Pointer,
                 Some(i),
+                None,
                 None,
             ),
             Hit::Tab(i) => (
@@ -1380,10 +1414,12 @@ impl App {
                 crate::chrome::Anchor::Pointer,
                 Some(i),
                 None,
+                None,
             ),
             Hit::Bar => (
                 crate::chrome::BAR_MENU.to_vec(),
                 crate::chrome::Anchor::Pointer,
+                None,
                 None,
                 None,
             ),
@@ -1396,15 +1432,18 @@ impl App {
                     return false;
                 }
                 let image = self.image_at(px, py);
+                let search = self.search_term();
                 (
-                    crate::chrome::grid_rows(image.map(|t| t.whole)),
+                    crate::chrome::grid_rows(image.map(|t| t.whole), search.is_some()),
                     crate::chrome::Anchor::Cell,
                     None,
                     image,
+                    search,
                 )
             },
-            // the notice dismisses itself, and an open menu is not a context
-            Hit::Toast | Hit::Menu | Hit::MenuRow(_) => return false,
+            // the notice dismisses itself, the divider is a drag handle, and an
+            // open menu is not a context
+            Hit::Toast | Hit::Divider | Hit::Menu | Hit::MenuRow(_) => return false,
         };
         // a link can only be under the pointer where there are cells to hold it
         let link = match anchor {
@@ -1425,6 +1464,7 @@ impl App {
             subject,
             link,
             image,
+            search,
             enabled,
             hover: None,
         });
@@ -1465,6 +1505,7 @@ impl App {
             // pointer, so being listed is the answer
             Item::CopyImage
             | Item::CopyVisible
+            | Item::SearchWeb
             | Item::Paste
             | Item::NewTab
             | Item::NewWorkspace
@@ -1511,6 +1552,11 @@ impl App {
             Item::CopyVisible => {
                 if let Some(target) = state.image {
                     self.copy_image(&target, true);
+                }
+            },
+            Item::SearchWeb => {
+                if let Some(query) = state.search.as_deref() {
+                    self.search_web(query);
                 }
             },
             Item::Paste => self.paste(),
@@ -1868,6 +1914,18 @@ impl App {
             .map(|l| l.uri)
     }
 
+    /// `B102`: the query the current selection gives, when it fits a search.
+    fn search_term(&self) -> Option<String> {
+        self.selection_text().as_deref().and_then(search_query)
+    }
+
+    /// `B102`: the selection's words in the browser's search (`B102` fixes the
+    /// engine in the code: Google's `search?q=`).
+    fn search_web(&mut self, query: &str) {
+        let url = search_url(query);
+        self.open_link(&url);
+    }
+
     /// Hands the URI to the desktop (`xdg-open`): we do not speak portal or
     /// D-Bus, and a browser that is already running does not need another.
     fn open_link(&mut self, uri: &str) {
@@ -2114,6 +2172,11 @@ impl App {
                 self.ask_frame();
             }
         }
+        // the divider owns the motion while it is being dragged (`B101`)
+        if self.divider_drag {
+            self.divider_drag_to(x);
+            return;
+        }
         // the scrollbar owns the motion while it is being dragged
         if self.scroll_drag {
             self.scroll_to_y(y);
@@ -2242,6 +2305,11 @@ impl App {
                     },
                     crate::chrome::Hit::Tab(i) => {
                         self.press_tab(i);
+                        self.held = None;
+                        return;
+                    },
+                    crate::chrome::Hit::Divider => {
+                        self.divider_drag = btn == crate::mouse::LEFT;
                         self.held = None;
                         return;
                     },
@@ -2501,6 +2569,7 @@ impl App {
         self.card_press = None;
         self.card_walk = None;
         self.scroll_drag = false;
+        self.divider_drag = false;
     }
 
     /// Terminal mouse: press sets the anchor, drag becomes selection, release
@@ -2531,6 +2600,11 @@ impl App {
                     Hit::Scrollbar => {
                         self.scroll_drag = true;
                         self.scroll_to_y(self.cursor_px.1);
+                        return;
+                    },
+                    // `B101`: a press on the divider resizes the sidebar
+                    Hit::Divider => {
+                        self.divider_drag = true;
                         return;
                     },
                     _ => {},
@@ -2612,6 +2686,8 @@ impl App {
                         self.close_tab_at(i);
                         return;
                     },
+                    // `B101`: the divider has no middle-click action
+                    Hit::Divider => return,
                     _ => {},
                 }
                 // pasting talks to the app, so the view goes back to live
@@ -2651,6 +2727,25 @@ impl App {
         self.move_tab(i, dest);
         self.bar_press = Some((dest, x0 + consumed));
         // motion path: a frame is asked for, not drawn (B4, the wheel's trap)
+        self.ask_frame();
+    }
+
+    /// Drag of the divider (`B101`): the sidebar takes the width the pointer's
+    /// cell names, in whole cells — at least `SIDE_MIN` and leaving the grid
+    /// `CONTENT_MIN` columns while the window has them.
+    fn divider_drag_to(&mut self, x: f64) {
+        let (cw, _ch, pad) = self.cell_metrics();
+        let Some(r) = self.renderer.as_ref() else {
+            return;
+        };
+        let want = crate::chrome::side_at(x, pad, cw);
+        let next = crate::chrome::side_fit(want, r.config.width as f32, r.pad, r.fonts.cw);
+        if next == self.side_cols {
+            return;
+        }
+        self.side_cols = next;
+        let (w, h) = (r.config.width, r.config.height);
+        self.apply_size(w, h);
         self.ask_frame();
     }
 
@@ -3664,6 +3759,14 @@ impl App {
     }
 
     fn apply_size(&mut self, w: u32, h: u32) {
+        // `B101`: a window too narrow for the remembered sidebar gives the grid
+        // its `CONTENT_MIN` back before the grid is counted
+        if let Some(r) = self.renderer.as_ref() {
+            let fit = crate::chrome::side_fit(self.side_cols, w as f32, r.pad, r.fonts.cw);
+            if fit != self.side_cols {
+                self.side_cols = fit;
+            }
+        }
         // the bar enters the count before the grid: with N tabs the grid is one
         // row shorter, and every tab follows (each pty is resized)
         let (ch, _cw, side) = self.renderer.as_ref().map_or((0.0, 0.0, 0.0), |r| {
@@ -3761,6 +3864,7 @@ impl App {
                     "cell_at": [at.0, at.1],
                     "sel": sel_json,
                     "cell": [cw, ch],
+                    "side": self.side_cols,
                     "font": match &self.renderer { Some(r) => r.fonts.family.clone(), None => String::new() },
                     "font_px": match &self.renderer { Some(r) => r.fonts.px, None => 0.0 },
                     "tabs": self.tabs.len(),
@@ -4351,6 +4455,11 @@ impl App {
             .collect();
         let remembered = crate::state::load();
         let maximized = remembered.as_ref().is_some_and(|s| s.geometry.maximized);
+        // `B101`: the sidebar width rides with the window state; the window
+        // that comes back may not fit the width it left with
+        let remembered_side = remembered
+            .as_ref()
+            .map_or(crate::chrome::SIDE_DEFAULT, |s| s.side);
         // the layout of the last session (`M-I`): only the owner has one, and a
         // probe (`--cmd`) opens a single tab of its own
         self.restore = remembered
@@ -4369,6 +4478,12 @@ impl App {
             })
             .unwrap_or_default();
         self.geom_normal = (geom.w.max(1), geom.h.max(1));
+        self.side_cols = crate::chrome::side_fit(
+            remembered_side,
+            geom.w.max(1) as f32,
+            self.opts.cfg.padding as f32,
+            fonts.cw,
+        );
         // J6: a position exists where the window manager accepts one; Wayland refuses
         let pos = geom
             .x
@@ -4413,6 +4528,7 @@ impl App {
                 h: self.geom_normal.1,
                 maximized,
             },
+            side: self.side_cols,
             layout,
         });
         if self.opts.cfg.restore_state == RestoreState::Content {
@@ -6384,6 +6500,35 @@ mod tests {
             image_target(&t, 0, 2, 1).is_none(),
             "without the view the pointer's row is text, not the picture's line"
         );
+    }
+
+    /// `B102`: the search query collapses whitespace — selected lines join with
+    /// one space — and only a term past 80 characters is refused; there is no
+    /// word cap.
+    #[test]
+    fn a_selection_becomes_a_search_query_up_to_eighty_characters() {
+        assert_eq!(
+            search_query("  foo   bar \n baz "),
+            Some("foo bar baz".into())
+        );
+        assert_eq!(search_query(" \n\t "), None, "no word, no query");
+        let many = "a ".repeat(40);
+        let q = search_query(&many).expect("words are not capped");
+        assert_eq!(q.chars().count(), 79);
+        let eighty = "x".repeat(80);
+        assert_eq!(search_query(&eighty).as_deref(), Some(eighty.as_str()));
+        let over = "x".repeat(81);
+        assert_eq!(
+            search_query(&over),
+            None,
+            "past 80 chars the row is left out"
+        );
+        // the URL is Google's query with the term percent-encoded
+        assert_eq!(
+            search_url("foo bar"),
+            "https://google.com/search?q=foo%20bar"
+        );
+        assert_eq!(search_url("café"), "https://google.com/search?q=caf%C3%A9");
     }
 
     /// `Shift` is the escape a child cannot take: every button comes back to us,

@@ -43,11 +43,14 @@ impl Default for Geometry {
     }
 }
 
-/// What the window hands back next time: geometry (`J2`–`J6`) and the layout of
-/// the session (`M-I`).
+/// What the window hands back next time: geometry (`J2`–`J6`), the sidebar
+/// width (`B101`) and the layout of the session (`M-I`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
     pub geometry: Geometry,
+    /// `B101`: sidebar width in cells; `SIDE_DEFAULT` when the file does not
+    /// say, and never under `SIDE_MIN` when it does.
+    pub side: usize,
     /// `None` when the file has no layout (an older file), which means "one tab,
     /// as always".
     pub layout: Option<Layout>,
@@ -159,8 +162,19 @@ pub fn load_from(path: &std::path::Path) -> Option<State> {
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
     };
+    // `B101`: sanitized here — the file is hand-editable, and a width under the
+    // floor would make the cards unreadable; the window width fits the ceiling
+    // when there is a window
+    let side = obj
+        .get("side")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(crate::chrome::SIDE_DEFAULT, |n| {
+            n.max(crate::chrome::SIDE_MIN)
+        });
     Some(State {
         geometry,
+        side,
         layout: layout_of(obj.get("layout")),
     })
 }
@@ -236,6 +250,7 @@ pub fn save_to(path: &std::path::Path, s: &State) {
     v.insert("w".into(), g.w.into());
     v.insert("h".into(), g.h.into());
     v.insert("max".into(), g.maximized.into());
+    v.insert("side".into(), s.side.into());
     if let Some(l) = &s.layout {
         let workspaces: Vec<serde_json::Value> = l
             .workspaces
@@ -403,6 +418,7 @@ mod checks_state {
     fn st(g: Geometry) -> State {
         State {
             geometry: g,
+            side: crate::chrome::SIDE_DEFAULT,
             layout: None,
         }
     }
@@ -527,6 +543,37 @@ mod checks_state {
         assert!(!path.with_extension("json.tmp").exists());
     }
 
+    /// `B101`: the sidebar width survives the file, a hand-edited width under
+    /// the floor is clamped on the way back, and a file without the key keeps
+    /// the default.
+    #[test]
+    fn the_sidebar_width_round_trips_and_is_sanitized() {
+        use super::save_to;
+        use crate::chrome::{SIDE_DEFAULT, SIDE_MIN};
+        let path = tmp("side");
+        let g = Geometry {
+            x: None,
+            y: None,
+            w: 900,
+            h: 600,
+            maximized: false,
+        };
+        save_to(
+            &path,
+            &State {
+                geometry: g,
+                side: 24,
+                layout: None,
+            },
+        );
+        assert_eq!(load_from(&path).map(|s| s.side), Some(24));
+        std::fs::write(&path, r#"{"w":900,"h":600}"#).expect("write");
+        assert_eq!(load_from(&path).map(|s| s.side), Some(SIDE_DEFAULT));
+        std::fs::write(&path, r#"{"w":900,"h":600,"side":3}"#).expect("write");
+        assert_eq!(load_from(&path).map(|s| s.side), Some(SIDE_MIN));
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn the_layout_survives_a_round_trip_and_loses_only_what_it_cannot_open() {
         let path = tmp("layout");
@@ -555,6 +602,7 @@ mod checks_state {
             &path,
             &State {
                 geometry: g,
+                side: crate::chrome::SIDE_DEFAULT,
                 layout: Some(l.clone()),
             },
         );

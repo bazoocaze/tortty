@@ -42,6 +42,37 @@ pub const TOAST_BAR: f32 = 4.0;
 /// not cover the grid it is telling you about.
 const TOAST_DETAIL_LINES: usize = 4;
 
+/// `B101`: sidebar width in cells when the session remembers none.
+pub const SIDE_DEFAULT: usize = 18;
+/// `B101`: the sidebar never narrows under this many cells.
+pub const SIDE_MIN: usize = 16;
+/// `B101`: the divider never leaves the grid less than this many columns when
+/// the window has them.
+pub const CONTENT_MIN: usize = 40;
+
+/// `B101`: the sidebar width in cells after the window: at least [`SIDE_MIN`]
+/// and, when the window is wide enough, leaving [`CONTENT_MIN`] columns to the
+/// grid besides the one-cell divider.
+#[must_use]
+pub fn side_fit(want: usize, window_w: f32, pad: f32, cw: f32) -> usize {
+    if cw <= 0.0 {
+        return want.max(SIDE_MIN);
+    }
+    let total = ((window_w - 2.0 * pad) / cw).floor().max(0.0) as usize;
+    let max = total.saturating_sub(1 + CONTENT_MIN).max(SIDE_MIN);
+    want.clamp(SIDE_MIN, max)
+}
+
+/// `B101`: the sidebar width a pointer at `px` asks for, in cells from the
+/// window's left padding — the divider's own cell names the width it is at.
+#[must_use]
+pub fn side_at(px: f64, pad: f32, cw: f32) -> usize {
+    if cw <= 0.0 {
+        return 0;
+    }
+    ((px - f64::from(pad)) / f64::from(cw)).max(0.0) as usize
+}
+
 /// Everything that decides where the chrome lands.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Metrics {
@@ -393,6 +424,8 @@ pub enum Hit {
     Menu,
     /// The notice box (`I12`/`K13`).
     Toast,
+    /// `B101`: the divider between the sidebar and the grid.
+    Divider,
     /// A workspace card (`I9`).
     Card(usize),
     /// A tab of the bar (`I9`).
@@ -443,6 +476,9 @@ impl Scene<'_> {
         if self.toast.is_some_and(|t| t.hit(self.metrics, x, y)) {
             return Hit::Toast;
         }
+        if self.metrics.on_divider(x, y) {
+            return Hit::Divider;
+        }
         if let Some(i) = self.layout.card_at(x, y) {
             return Hit::Card(i);
         }
@@ -483,6 +519,20 @@ impl Metrics {
         #[allow(clippy::cast_possible_truncation)] // a window coordinate
         let (x, y) = (px as f32, py as f32);
         (x - self.pad - self.side, y - self.pad - self.bar)
+    }
+
+    /// `B101`: whether the pointer is on the one-cell divider between the
+    /// sidebar and the grid — the column left of the grid, from the bar's line
+    /// to the last grid row. No sidebar, no divider.
+    #[must_use]
+    pub fn on_divider(&self, px: f64, py: f64) -> bool {
+        if self.side <= 0.0 || self.cw <= 0.0 {
+            return false;
+        }
+        let (x, y) = self.in_origin(px, py);
+        #[allow(clippy::cast_precision_loss)]
+        let height = self.rows as f32 * self.ch;
+        x >= -self.cw && x < 0.0 && y >= -self.bar && y < height
     }
 
     /// The grid cell under the pointer (0, 0 when it is left of/above the grid).
@@ -563,7 +613,8 @@ impl Layout {
             }
             cards.push(Slot {
                 i,
-                rect: [-m.side, y0, m.side - m.pad, (y0 + card_h).min(bottom) - y0],
+                // the last cell of `side` is the divider (`B101`)
+                rect: [-m.side, y0, m.side - m.cw, (y0 + card_h).min(bottom) - y0],
             });
         }
         Layout {
@@ -624,6 +675,8 @@ pub enum Item {
     CopyImage,
     /// `B100`: only the part of it the view shows.
     CopyVisible,
+    /// `B102`: the selection's words in the browser's search.
+    SearchWeb,
     Paste,
     OpenLink,
     NewTab,
@@ -643,6 +696,7 @@ impl Item {
             Item::Copy => "Copy",
             Item::CopyImage => "Copy image",
             Item::CopyVisible => "Copy visible part",
+            Item::SearchWeb => "Search web",
             Item::Paste => "Paste",
             Item::OpenLink => "Open link",
             Item::NewTab => "New tab",
@@ -665,26 +719,33 @@ impl Item {
 pub static GRID_MENU: [Item; 4] = [Item::Copy, Item::Paste, Item::OpenLink, Item::NewTab];
 
 /// The grid's rows for one click: the four that are always there, plus the
-/// picture ones where the pointer found a picture (`B100`).
+/// picture ones where the pointer found a picture (`B100`) and `Search web`
+/// where there is a selection a search can take (`B102`).
 ///
 /// `picture` is whether the view shows **all** of it: "Copy visible part" only
 /// exists when the answer is no, because a row that would copy the same pixels as
 /// the one above it is a row that teaches nothing. And a row that cannot act is
 /// left out rather than greyed — the box is as tall as its list.
 #[must_use]
-pub fn grid_rows(picture: Option<bool>) -> Vec<Item> {
+pub fn grid_rows(picture: Option<bool>, search: bool) -> Vec<Item> {
     let mut items = GRID_MENU.to_vec();
-    let Some(whole) = picture else {
-        return items;
-    };
     // right after `Copy`, which is where a reader looks for a copy
     let at = items
         .iter()
         .position(|i| *i == Item::Copy)
         .map_or(0, |i| i + 1);
-    items.insert(at, Item::CopyImage);
-    if !whole {
-        items.insert(at + 1, Item::CopyVisible);
+    let mut extra = Vec::new();
+    if let Some(whole) = picture {
+        extra.push(Item::CopyImage);
+        if !whole {
+            extra.push(Item::CopyVisible);
+        }
+    }
+    if search {
+        extra.push(Item::SearchWeb);
+    }
+    for (k, item) in extra.into_iter().enumerate() {
+        items.insert(at + k, item);
     }
     items
 }
@@ -893,9 +954,9 @@ mod tests {
     #[test]
     fn a_picture_adds_its_rows_to_the_grid_menu() {
         use super::{grid_rows, Item};
-        assert_eq!(grid_rows(None), super::GRID_MENU.to_vec());
+        assert_eq!(grid_rows(None, false), super::GRID_MENU.to_vec());
         assert_eq!(
-            grid_rows(Some(true)),
+            grid_rows(Some(true), false),
             [
                 Item::Copy,
                 Item::CopyImage,
@@ -905,7 +966,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            grid_rows(Some(false)),
+            grid_rows(Some(false), false),
             [
                 Item::Copy,
                 Item::CopyImage,
@@ -915,8 +976,30 @@ mod tests {
                 Item::NewTab
             ]
         );
+        // `B102`: the search row follows the copy rows and leaves the list where
+        // it was without a selection a search can take
+        assert_eq!(
+            grid_rows(None, true),
+            [
+                Item::Copy,
+                Item::SearchWeb,
+                Item::Paste,
+                Item::OpenLink,
+                Item::NewTab
+            ]
+        );
+        assert_eq!(
+            grid_rows(Some(false), true)[..5],
+            [
+                Item::Copy,
+                Item::CopyImage,
+                Item::CopyVisible,
+                Item::SearchWeb,
+                Item::Paste
+            ]
+        );
         // and the box grows to the widest label it now lists
-        let rows = grid_rows(Some(false));
+        let rows = grid_rows(Some(false), true);
         let menu = Menu::build(metrics(), &rows, Anchor::Pointer, (100.0, 100.0));
         assert_eq!(menu.rows.len(), rows.len());
         assert_eq!(menu.rect[2], (17.0 + 2.0 * MENU_GUTTER_X) * 10.0);
@@ -1214,6 +1297,40 @@ mod tests {
         menu: Option<&'a Menu>,
         toast: Option<&'a Toast>,
         scrollbar: Option<&'a Scrollbar>,
+    }
+
+    /// `B101`: the divider owns the one cell left of the grid, from the bar's
+    /// line to the last row; the cards stop before it.
+    #[test]
+    fn the_divider_owns_the_cell_between_the_cards_and_the_grid() {
+        let m = metrics();
+        let layout = Layout::build(m, &tabs(), 3, 0);
+        assert_eq!(layout.cards[0].rect[2], m.side - m.cw);
+        let at = |x, y| scene_at((x, y), &layout, Parts::default()).hit();
+        assert_eq!(at(180.0, 40.0), Hit::Divider);
+        assert_eq!(at(174.5, 40.0), Hit::Divider, "left half of the cell");
+        assert_eq!(at(173.0, 40.0), Hit::Card(0), "one pixel left is the card");
+        assert_eq!(at(184.0, 40.0), Hit::Grid, "the grid starts right of it");
+        assert_eq!(at(180.0, 4.0), Hit::Divider, "on the bar's line too");
+        let none = Metrics { side: 0.0, ..m };
+        assert!(!none.on_divider(180.0, 40.0));
+    }
+
+    /// `B101`: the sidebar keeps its floor and leaves the grid `CONTENT_MIN`
+    /// columns; the drag reads the width from the pointer's cell.
+    #[test]
+    fn the_sidebar_width_fits_the_window_and_the_grid_floor() {
+        use super::{side_at, side_fit, CONTENT_MIN, SIDE_MIN};
+        // 1000 px, 4 px of padding each side, 10 px cells: 99 columns; 40 for
+        // the grid and 1 for the divider leaves 58 to the sidebar
+        assert_eq!(side_fit(18, 1000.0, 4.0, 10.0), 18);
+        assert_eq!(side_fit(5, 1000.0, 4.0, 10.0), SIDE_MIN);
+        assert_eq!(side_fit(90, 1000.0, 4.0, 10.0), 99 - 1 - CONTENT_MIN);
+        // a window without room for the grid floor still keeps the sidebar floor
+        assert_eq!(side_fit(90, 300.0, 4.0, 10.0), SIDE_MIN);
+        // the divider cell sits right after `side` cells from the padding
+        assert_eq!(side_at(4.0 + 18.0 * 10.0 + 5.0, 4.0, 10.0), 18);
+        assert_eq!(side_at(4.0 + 25.0 * 10.0 + 1.0, 4.0, 10.0), 25);
     }
 
     /// The rest of the chrome answers where it is drawn: a card, a tab, the bar's

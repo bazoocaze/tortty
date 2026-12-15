@@ -886,6 +886,23 @@ impl Renderer {
         if let Some(cards) = sidebar {
             self.sidebar(cards, &layout);
         }
+        self.divider(m);
+    }
+
+    /// `B101`: the one-cell divider between the sidebar and the grid — a
+    /// vertical line in the grid's default foreground on the grid's own
+    /// background, from the bar's line to the last grid row. The background is
+    /// the surface clear; only the line is an instance.
+    fn divider(&mut self, m: crate::chrome::Metrics) {
+        if m.side <= 0.0 || m.cw <= 0.0 {
+            return;
+        }
+        let ink = self.color(Color::Default, self.fg);
+        let width = (m.cw / 8.0).round().max(1.0);
+        let x = -m.cw / 2.0 - width / 2.0;
+        #[allow(clippy::cast_precision_loss)] // rows, far below 2^23
+        let height = m.bar + m.rows as f32 * m.ch;
+        self.push_rect(x, -m.bar, width, height, [ink[0], ink[1], ink[2], 1.0]);
     }
 
     /// The bar: one slot per tab, taken from the scene (`M-Q`) — the same rect

@@ -134,6 +134,12 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   **limit:** with the child asking for the mouse the grid's menu is the child's —
   `Shift`+right opens it then; the sidebar and the bar are always ours. The
   sidebar's free row and the window's margin act on nothing.
+- **Search the selection on the web** (`B102`): a right click with a text
+  selection of up to 80 characters adds `Search web` to the grid's menu —
+  whitespace runs, selected line breaks included, collapse to one space, and the
+  browser opens `https://google.com/search?q=<percent-encoded term>`. The row is
+  left out when there is no selection or it passes 80 characters. **limit:** the
+  search engine is fixed in the code (Google's `search?q=`).
 - Clipboard: PRIMARY on release, CLIPBOARD with `copy_on_select`,
   Ctrl+Shift+C/V, button 2 pastes PRIMARY, bracketed paste, `OSC 52` from the
   child (`c` sets CLIPBOARD, `p` PRIMARY — the `ssh` copy). A copy that does not
@@ -341,6 +347,12 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   card is always a drop and the strip is always a scroll, so the walk up takes
   the first card's top row, and the wheel over the column keeps working with the
   button held.
+- **The sidebar resizes** (`B101`): a one-cell divider between the cards and the
+  grid, a vertical line in the grid's default foreground on the grid's own
+  background, from the bar's line to the last row. Dragging it moves the sidebar
+  in whole cells — at least 16 cells for the sidebar and 40 columns for the grid
+  while the window has them — and every tab's pty follows the new grid. The width
+  lives in `window.json` with the window state and is fitted again on reload.
 - Title: OSC 0/2 as it arrives, else the cwd — `~` when the shell is at the home
   directory, `/` at the root, the last component anywhere else — else `tortty`;
   the window title mirrors the active tab. **limit:** an app that sets a title
