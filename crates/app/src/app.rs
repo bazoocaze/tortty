@@ -4324,8 +4324,9 @@ impl App {
     /// New tab (I1): inherits the cwd of the current tab (I2) and becomes the
     /// active one. `NewTab` says whether it runs a command and where it belongs.
     fn new_tab(&mut self, what: &NewTab<'_>) {
-        // the mode rides the tab in front: the one being born is out of its
-        // world, and its cursor and search are the previous tab's
+        // the bar's hits and the mode are the tab in front's: the one being
+        // born is out of their world
+        self.close_search();
         self.copy_exit();
         let Some(wake) = self.wake.clone() else {
             return;
@@ -4368,8 +4369,10 @@ impl App {
     /// Closes a tab (I3): kills the pty and picks the next one. Closing the last
     /// one closes the app (I20) — what `Ctrl+Shift+W` in the last terminal does.
     fn close_tab_at(&mut self, i: usize) {
-        // the mode rides the tab in front; this one is going away
+        // the bar's hits and the mode are the tab in front's; this one is
+        // going away
         if i == self.active {
+            self.close_search();
             self.copy_exit();
         }
         if let Some(pty) = self.tabs[i].pty.as_mut() {
@@ -4813,46 +4816,7 @@ impl App {
                 return true;
             },
             Some(NamedKey::Enter) => {
-                let back = k.mods.shift_key();
-                let in_copy = self.copy.is_some();
-                // Inside copy-mode `Enter` confirms: the cursor joins the hit
-                // the view is already on, and `n` walks from there. Outside it
-                // `Enter` keeps stepping through the matches.
-                let confirmed = if let Some(s) = self.search.as_mut() {
-                    let hit = if in_copy { s.current() } else { s.step(back) };
-                    let s = s.clone();
-                    let t = &self.tabs[self.active];
-                    self.last_search = Some(LastSearch {
-                        tab: t.id,
-                        gen: t.term.abs_gen,
-                        search: s.clone(),
-                    });
-                    self.show_current(&s);
-                    Some((s, hit))
-                } else {
-                    None
-                };
-                if let Some((s, hit)) = confirmed {
-                    let t = &self.tabs[self.active];
-                    if let Some(mode) = self.copy.as_mut() {
-                        // Even a query with no match replaces the mode's old
-                        // search: `n` must not walk hits of a query that was
-                        // confirmed and then abandoned.
-                        mode.search = Some(LastSearch::of(t.id, t.term.abs_gen, s));
-                        if let Some(hit) = hit {
-                            mode.cursor = Anchor {
-                                line: hit.line,
-                                col: hit.col,
-                                gen: self.tabs[self.active].term.abs_gen,
-                            };
-                        }
-                    }
-                    if hit.is_some() {
-                        self.copy_show();
-                    }
-                }
-                self.search_gen += 1;
-                self.redraw();
+                self.search_enter(k.mods.shift_key());
                 return true;
             },
             Some(NamedKey::Backspace) => {
@@ -4907,6 +4871,68 @@ impl App {
         }
         self.after_query();
         true
+    }
+
+    /// After the query changed: the view goes to the first match, and the rows
+    /// are rebuilt.
+    /// `Enter` in the bar. Inside copy-mode it confirms: the cursor joins the
+    /// hit the view is already on, and `n` walks from there. Outside it keeps
+    /// stepping through the matches. An empty query is not a search: `Enter`
+    /// does not wipe the last one the copy-mode may still be walking.
+    fn search_enter(&mut self, back: bool) {
+        let in_copy = self.copy.is_some();
+        let confirmed = if let Some(s) = self.search.as_mut() {
+            let confirm = !s.query.is_empty();
+            let hit = if !confirm {
+                None
+            } else if in_copy {
+                let t = &self.tabs[self.active];
+                // the cursor only lands on a hit that still points at content;
+                // the bar's own search advances with it, so `n` walks from
+                // here instead of repeating this hit
+                Self::step_to_alive(s, false, t.term.abs_gen, &t.term).or_else(|| {
+                    // no live hit ahead: stay on the current one, which is
+                    // what confirming without stepping does
+                    s.current()
+                })
+            } else {
+                s.step(back)
+            };
+            let s = s.clone();
+            let t = &self.tabs[self.active];
+            if confirm {
+                self.last_search = Some(LastSearch {
+                    tab: t.id,
+                    gen: t.term.abs_gen,
+                    search: s.clone(),
+                });
+            }
+            self.show_current(&s);
+            Some((s, hit))
+        } else {
+            None
+        };
+        if let Some((s, hit)) = confirmed {
+            let t = &self.tabs[self.active];
+            if let Some(mode) = self.copy.as_mut() {
+                // Even a query with no match replaces the mode's old search:
+                // `n` must not walk hits of a query that was confirmed and
+                // then abandoned.
+                mode.search = Some(LastSearch::of(t.id, t.term.abs_gen, s));
+                if let Some(hit) = hit {
+                    mode.cursor = Anchor {
+                        line: hit.line,
+                        col: hit.col,
+                        gen: t.term.abs_gen,
+                    };
+                }
+            }
+            if hit.is_some() {
+                self.copy_show();
+            }
+        }
+        self.search_gen += 1;
+        self.redraw();
     }
 
     /// After the query changed: the view goes to the first match, and the rows
@@ -5017,7 +5043,9 @@ impl App {
         if i >= total || i == self.ws_idx {
             return;
         }
-        // the mode rides the tab in front; another workspace is out of its world
+        // the bar's hits and the mode are the workspace in front's; another
+        // one is out of their world
+        self.close_search();
         self.copy_exit();
         let old = self.ws_idx;
         let cur = Workspace::take(self);
@@ -5048,8 +5076,10 @@ impl App {
         if i >= self.ws_count() {
             return;
         }
-        // the mode rides the tab in front; this workspace is going away
+        // the bar's hits and the mode are the workspace in front's; this one
+        // is going away
         if i == self.ws_idx {
+            self.close_search();
             self.copy_exit();
         }
         if i == self.ws_idx {
@@ -5266,11 +5296,37 @@ impl App {
         if bar.is_some() {
             return bar;
         }
-        let l = own.as_ref()?;
-        if l.tab == tab && l.gen == gen {
-            return Some(l.search.clone());
+        if let Some(l) = own {
+            if l.tab == tab && l.gen == gen {
+                return Some(l.search.clone());
+            }
         }
         last
+    }
+
+    /// Steps to the next hit that still points at content. Eviction or an
+    /// alt-screen scroll can retire a cached line without touching `abs_gen`,
+    /// and `step` wraps, so the walk is bounded at one turn of the hits — past
+    /// that, every line the cache names is gone and the answer is `None`.
+    fn step_to_alive(
+        s: &mut tortty_core::search::Search,
+        back: bool,
+        gen: u64,
+        term: &tortty_core::Term,
+    ) -> Option<tortty_core::search::Hit> {
+        for _ in 0..s.hits.len() {
+            s.step(back);
+            let h = s.current()?;
+            let a = Anchor {
+                line: h.line,
+                col: h.col,
+                gen,
+            };
+            if term.anchor_alive(&a) {
+                return Some(h);
+            }
+        }
+        None
     }
 
     /// The last search usable at `(tab, gen)`: another tab does not inherit it,
@@ -5420,25 +5476,7 @@ impl App {
             return;
         };
         mode.search = Some(LastSearch::of(tab, gen, s.clone()));
-        s.step(back);
-        // eviction or an alt-screen scroll can retire a cached line without
-        // touching `abs_gen`: the cursor only moves to a hit that still points
-        // at content
-        let mut hit = s.current();
-        while hit.is_some_and(|h| {
-            let a = Anchor {
-                line: h.line,
-                col: h.col,
-                gen,
-            };
-            !self.tabs[self.active].term.anchor_alive(&a)
-        }) {
-            let Some(h2) = s.step(back) else {
-                hit = None;
-                break;
-            };
-            hit = Some(h2);
-        }
+        let hit = Self::step_to_alive(&mut s, back, gen, &self.tabs[self.active].term);
         self.last_search = Some(LastSearch::of(tab, gen, s.clone()));
         mode.search = Some(LastSearch::of(tab, gen, s));
         if let Some(h) = hit {
@@ -5532,7 +5570,9 @@ impl App {
         if i >= self.tabs.len() || i == self.active {
             return;
         }
-        // the mode rides the tab in front; another tab is out of its world
+        // the bar's hits and the mode are the tab in front's; another tab is
+        // out of their world
+        self.close_search();
         self.copy_exit();
         self.active = i;
         self.visit_active();
@@ -7329,6 +7369,28 @@ mod copy_mode_tests {
         assert_eq!(last, None, "a new generation discards it");
         let mut last = Some(stored.clone());
         assert_eq!(App::last_for_state(&mut last, 7, 3), Some(stored));
+    }
+
+    #[test]
+    fn the_walk_over_dead_hits_ends_after_one_turn() {
+        use tortty_core::{search::Search, Term};
+        let mut t = Term::new(20, 2);
+        t.feed(b"alpha\r\n");
+        let mut s = Search::new("alpha");
+        s.run(&t);
+        assert_eq!(s.hits.len(), 1);
+        // a retired line (a gen the term does not name): the walk is bounded —
+        // one step that is dead, no wrap, `None`
+        let dead = App::step_to_alive(&mut s, false, 9_999, &t);
+        assert_eq!(dead, None, "a dead hit is not walked forever");
+        // the gen the term names: the hit is alive and comes back
+        let mut s = Search::new("alpha");
+        s.run(&t);
+        let live = App::step_to_alive(&mut s, false, t.abs_gen, &t);
+        assert!(live.is_some(), "a live hit is walked");
+        let mut s = Search::new("nothing");
+        s.run(&t);
+        assert_eq!(App::step_to_alive(&mut s, false, t.abs_gen, &t), None);
     }
 
     /// Nothing is drawn as a selection before the first `Space`: the cursor is
