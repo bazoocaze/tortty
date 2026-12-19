@@ -4324,6 +4324,9 @@ impl App {
     /// New tab (I1): inherits the cwd of the current tab (I2) and becomes the
     /// active one. `NewTab` says whether it runs a command and where it belongs.
     fn new_tab(&mut self, what: &NewTab<'_>) {
+        // the mode rides the tab in front: the one being born is out of its
+        // world, and its cursor and search are the previous tab's
+        self.copy_exit();
         let Some(wake) = self.wake.clone() else {
             return;
         };
@@ -4365,6 +4368,10 @@ impl App {
     /// Closes a tab (I3): kills the pty and picks the next one. Closing the last
     /// one closes the app (I20) — what `Ctrl+Shift+W` in the last terminal does.
     fn close_tab_at(&mut self, i: usize) {
+        // the mode rides the tab in front; this one is going away
+        if i == self.active {
+            self.copy_exit();
+        }
         if let Some(pty) = self.tabs[i].pty.as_mut() {
             pty.kill();
         }
@@ -4702,6 +4709,8 @@ impl App {
     /// New workspace, inheriting the cwd of the current tab (I5). The new one is
     /// born with a tab already.
     fn new_workspace(&mut self) {
+        // the mode rides the tab in front; a workspace is another world
+        self.copy_exit();
         let Some(wake) = self.wake.clone() else {
             return;
         };
@@ -4824,11 +4833,12 @@ impl App {
                     None
                 };
                 if let Some((s, hit)) = confirmed {
+                    let t = &self.tabs[self.active];
                     if let Some(mode) = self.copy.as_mut() {
                         // Even a query with no match replaces the mode's old
                         // search: `n` must not walk hits of a query that was
                         // confirmed and then abandoned.
-                        mode.search = Some(s);
+                        mode.search = Some(LastSearch::of(t.id, t.term.abs_gen, s));
                         if let Some(hit) = hit {
                             mode.cursor = Anchor {
                                 line: hit.line,
@@ -5038,6 +5048,10 @@ impl App {
         if i >= self.ws_count() {
             return;
         }
+        // the mode rides the tab in front; this workspace is going away
+        if i == self.ws_idx {
+            self.copy_exit();
+        }
         if i == self.ws_idx {
             for t in &mut self.tabs {
                 if let Some(p) = t.pty.as_mut() {
@@ -5238,15 +5252,25 @@ impl App {
 
     // ------------------------------------------------------------ copy-mode
 
-    /// Which search `n`/`N` walks: the open bar first, then the one the mode
-    /// came in with, then the last one confirmed with `Enter` in this tab and
-    /// `abs_gen`.
-    fn search_for_copy(
+    /// Which search the mode keeps when `n` moves it: the open bar first, then
+    /// the mode's own one — if it is still this tab at this `abs_gen` — then
+    /// the last one confirmed with `Enter` here. The bar is the caller's
+    /// `search` while it is open: it holds the freshest query and hits.
+    fn search_for_mode(
         bar: Option<tortty_core::search::Search>,
-        own: Option<tortty_core::search::Search>,
+        own: Option<&LastSearch>,
+        tab: u64,
+        gen: u64,
         last: Option<tortty_core::search::Search>,
     ) -> Option<tortty_core::search::Search> {
-        bar.or(own).or(last)
+        if bar.is_some() {
+            return bar;
+        }
+        let l = own.as_ref()?;
+        if l.tab == tab && l.gen == gen {
+            return Some(l.search.clone());
+        }
+        last
     }
 
     /// The last search usable at `(tab, gen)`: another tab does not inherit it,
@@ -5271,11 +5295,15 @@ impl App {
         }
         let t = &self.tabs[self.active];
         let cursor = t.term.anchor_at(t.view_off, 0, 0);
+        let search = self
+            .search
+            .take()
+            .map(|s| LastSearch::of(t.id, t.term.abs_gen, s));
         self.copy = Some(CopyMode {
             cursor,
             anchor: None,
             lines: false,
-            search: self.search.clone(),
+            search,
         });
         // the mouse selection and the mode's do not mix: the mode owns `sel`
         self.tabs[self.active].sel = None;
@@ -5375,36 +5403,51 @@ impl App {
     }
 
     /// `n`/`N`: the next/previous match of the last search becomes the cursor
-    /// (and the view, like the bar's `Enter`). Without a search there is
-    /// nothing to walk — the mode keeps the query the bar last saw.
+    /// (and the view, like the bar's `Enter`). The chosen search belongs to
+    /// this tab at this `abs_gen`: the mode's own one is dropped when the tab
+    /// or the generation changed, and the fallback is the last one confirmed
+    /// with `Enter` in here.
     fn copy_search(&mut self, back: bool) {
         let tab = self.tabs[self.active].id;
         let gen = self.tabs[self.active].term.abs_gen;
         let last = Self::last_for_state(&mut self.last_search, tab, gen).map(|l| l.search);
-        let hit = {
-            let Some(mode) = &mut self.copy else {
-                return;
-            };
-            mode.search = Self::search_for_copy(self.search.clone(), mode.search.clone(), last);
-            let Some(s) = mode.search.as_mut() else {
-                return;
-            };
-            s.step(back);
-            let hit = s.current();
-            self.last_search = Some(LastSearch {
-                tab,
-                gen,
-                search: s.clone(),
-            });
-            hit
+        let Some(mode) = &mut self.copy else {
+            return;
         };
+        let Some(mut s) =
+            Self::search_for_mode(self.search.clone(), mode.search.as_ref(), tab, gen, last)
+        else {
+            return;
+        };
+        mode.search = Some(LastSearch::of(tab, gen, s.clone()));
+        s.step(back);
+        // eviction or an alt-screen scroll can retire a cached line without
+        // touching `abs_gen`: the cursor only moves to a hit that still points
+        // at content
+        let mut hit = s.current();
+        while hit.is_some_and(|h| {
+            let a = Anchor {
+                line: h.line,
+                col: h.col,
+                gen,
+            };
+            !self.tabs[self.active].term.anchor_alive(&a)
+        }) {
+            let Some(h2) = s.step(back) else {
+                hit = None;
+                break;
+            };
+            hit = Some(h2);
+        }
+        self.last_search = Some(LastSearch::of(tab, gen, s.clone()));
+        mode.search = Some(LastSearch::of(tab, gen, s));
         if let Some(h) = hit {
             let t = &mut self.tabs[self.active];
             if let Some(mode) = &mut self.copy {
                 mode.cursor = Anchor {
                     line: h.line,
                     col: h.col,
-                    gen: t.term.abs_gen,
+                    gen,
                 };
             }
             let off = (t.term.scrolled as i64 - h.line).clamp(0, t.term.scrollback.len() as i64);
@@ -5554,6 +5597,13 @@ struct LastSearch {
     search: tortty_core::search::Search,
 }
 
+impl LastSearch {
+    /// The bar's search, stamped with the tab and generation that confirmed it.
+    fn of(tab: u64, gen: u64, search: tortty_core::search::Search) -> LastSearch {
+        LastSearch { tab, gen, search }
+    }
+}
+
 /// `B76`: the copy-mode state — a cursor over the grid and the scrollback that
 /// the child never sees, an optional anchor (space sets, space again releases)
 /// and the shape (`v`: whole lines instead of the flow a drag takes). The
@@ -5569,8 +5619,10 @@ struct CopyMode {
     /// `v` toggles: whole lines (a full-width block) instead of the flow.
     lines: bool,
     /// The last search, for `n`/`N`: the bar's `Search` walks matches on
-    /// absolute lines, which is the coordinate the cursor speaks.
-    search: Option<tortty_core::search::Search>,
+    /// absolute lines, which is the coordinate the cursor speaks. The tab and
+    /// the `abs_gen` it was confirmed at ride with it, so a stale one is
+    /// dropped instead of walked.
+    search: Option<LastSearch>,
 }
 
 impl CopyMode {
@@ -7230,24 +7282,32 @@ mod copy_mode_tests {
     }
 
     #[test]
-    fn the_last_search_answers_n_after_the_bar_is_dismissed() {
+    fn the_bar_wins_then_the_mode_then_the_last_query() {
         use tortty_core::search::Search;
-        let last = Search::new("error");
-        let own = Search::new("warn");
-        let bar = Search::new("fail");
-        assert_eq!(App::search_for_copy(None, None, None), None);
+        let own = LastSearch::of(7, 3, Search::new("warn"));
+        let last = Some(Search::new("error"));
+        // the open bar holds the freshest query: it wins over everything
         assert_eq!(
-            App::search_for_copy(None, None, Some(last.clone())),
-            Some(last.clone())
+            App::search_for_mode(Some(Search::new("fail")), Some(&own), 7, 3, last.clone()),
+            Some(Search::new("fail"))
         );
+        // same tab, same generation: the mode's own one wins
         assert_eq!(
-            App::search_for_copy(None, Some(own.clone()), Some(last.clone())),
-            Some(own)
+            App::search_for_mode(None, Some(&own), 7, 3, last.clone()),
+            Some(Search::new("warn"))
         );
+        // a new generation: the stale one is dropped for the confirmed query
         assert_eq!(
-            App::search_for_copy(Some(bar.clone()), None, Some(last)),
-            Some(bar)
+            App::search_for_mode(None, Some(&own), 7, 4, last.clone()),
+            Some(Search::new("error"))
         );
+        // another tab: the same
+        assert_eq!(
+            App::search_for_mode(None, Some(&own), 8, 3, last.clone()),
+            Some(Search::new("error"))
+        );
+        // nothing of its own and nothing confirmed: nothing to walk
+        assert_eq!(App::search_for_mode(None, None, 7, 3, None), None);
     }
 
     #[test]

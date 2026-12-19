@@ -467,8 +467,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   without copying; `/` opens the search from inside the mode (`Ctrl+Shift+F`
   works there too), `Enter` confirms it with the cursor on the current match,
   and `n`/`N` walk the matches of the last search after the bar is dismissed.
-  The mode
-  draws with the selection's own ink — the span is `Tab::sel`, so there is
+  The mode draws with the selection's own ink — the span is `Tab::sel`, so
+  there is
   nothing new under the renderer — and **nothing is selected until `Space`**:
   before the first anchor the only indicator is the cursor, which the mode
   takes over from the child and blinks (whatever `cursor_blink` says: it is a
