@@ -465,8 +465,11 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   `v` takes whole lines (a full-width block) instead of the flow a drag
   takes; `y` copies (`CLIPBOARD` + `PRIMARY`) and leaves, `q`/`Esc` leave
   without copying; `/` opens the search from inside the mode (`Ctrl+Shift+F`
-  works there too), `Enter` confirms it with the cursor on the current match,
-  and `n`/`N` walk the matches of the last search after the bar is dismissed.
+  works there too), `Enter` confirms it and steps the cursor to the next
+  match that still points at content, and `n`/`N` walk the matches of the
+  last search after the bar is dismissed — they stay in the tab and the
+  terminal state the query was confirmed in: another tab does not walk
+  them, and a new generation discards them.
   The mode draws with the selection's own ink — the span is `Tab::sel`, so
   there is nothing new under the renderer — and **nothing is selected until
   `Space`**:
@@ -474,7 +477,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   takes over from the child and blinks (whatever `cursor_blink` says: it is a
   mode indicator, not the terminal's cursor). An `info` toast (`Copy mode`) is
   what says the keys changed hands. **limit:** no counts (`5j`), no rectangular
-  block by key (whole lines only).
+  block by key (whole lines only); the bar's count can name hits the history
+  evicted until the next key re-runs the search.
 - Program status (`OSC 7501`, the Program Status Protocol v0.4): the program says
   what it is doing — `idle`/`working`/`done`/`blocked`/`paused`/`error`, with
   `kind`, `progress`, `app`, `title` and a base64 `msg` — and the terminal keeps a

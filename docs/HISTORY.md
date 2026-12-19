@@ -3,13 +3,24 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-19 — the copy-mode search rides its tab and its generation
+
+- The mode's own search now carries the tab and the `abs_gen` it was
+  confirmed in: `n`/`N` do nothing in another tab, and a new generation
+  (resize, alt-screen) discards it. Every tab/workspace switch closes
+  the search bar, whose hits belong to the tab in front. The skip over
+  retired hits is bounded at one turn of the hits — an all-dead cache
+  cannot spin. `Enter` in copy-mode recomputes the hits, restores the
+  exact position, and steps to the next match that still points at
+  content; an empty query keeps the last search instead of shadowing it.
+
 ## 2026-12-18 — the copy-mode search keeps its place
 
 - `n`/`N` took the bar's search only on the first press, and while the bar
   was open: search, dismiss, enter copy-mode, `n` did nothing. `Enter` now
   records the query as the last search, and `n`/`N` fall back to it when the
   bar is closed. Inside copy-mode `/` opens the search, `Enter` confirms it
-  with the cursor on the current match, and `n` walks from there. The search
+  and steps to the next live match, and `n` walks from there. The search
   chord remains `Ctrl+Shift+F` in the config; `/` is a key of the mode.
 
 ## 2026-12-15 — SIGHUP and SIGINT exit without a dump

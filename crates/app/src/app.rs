@@ -858,9 +858,6 @@ pub struct App {
     last_search: Option<LastSearch>,
     /// The copy-mode state (`B76`), while it lasts. `None` = normal.
     copy: Option<CopyMode>,
-    /// Bumped whenever the highlight can change: it is what makes the renderer
-    /// rebuild the rows even with an unmoved view (`M-D`).
-    search_gen: u64,
     /// Instant of the last card click, for the double click (I8).
     card_click: Option<(usize, std::time::Instant)>,
     /// Last wheel turn handled on the bar (instant and direction). X11 sends
@@ -996,7 +993,6 @@ impl App {
         App {
             search: None,
             last_search: None,
-            search_gen: 0,
             copy: None,
             opts,
             focused: true,
@@ -4712,7 +4708,9 @@ impl App {
     /// New workspace, inheriting the cwd of the current tab (I5). The new one is
     /// born with a tab already.
     fn new_workspace(&mut self) {
-        // the mode rides the tab in front; a workspace is another world
+        // the mode rides the tab in front; a workspace is another world, and
+        // so is its bar: the hits name the tab the query was typed in
+        self.close_search();
         self.copy_exit();
         let Some(wake) = self.wake.clone() else {
             return;
@@ -4794,13 +4792,11 @@ impl App {
         s.run(&self.tabs[self.active].term);
         self.show_current(&s);
         self.search = Some(s);
-        self.search_gen += 1;
         self.redraw();
     }
 
     fn close_search(&mut self) {
         self.search = None;
-        self.search_gen += 1;
         self.redraw();
     }
 
@@ -4873,8 +4869,6 @@ impl App {
         true
     }
 
-    /// After the query changed: the view goes to the first match, and the rows
-    /// are rebuilt.
     /// `Enter` in the bar. Inside copy-mode it confirms: the cursor joins the
     /// hit the view is already on, and `n` walks from there. Outside it keeps
     /// stepping through the matches. An empty query is not a search: `Enter`
@@ -4883,20 +4877,11 @@ impl App {
         let in_copy = self.copy.is_some();
         let confirmed = if let Some(s) = self.search.as_mut() {
             let confirm = !s.query.is_empty();
-            let hit = if !confirm {
-                None
-            } else if in_copy {
+            let hit = if confirm {
                 let t = &self.tabs[self.active];
-                // the cursor only lands on a hit that still points at content;
-                // the bar's own search advances with it, so `n` walks from
-                // here instead of repeating this hit
-                Self::step_to_alive(s, false, t.term.abs_gen, &t.term).or_else(|| {
-                    // no live hit ahead: stay on the current one, which is
-                    // what confirming without stepping does
-                    s.current()
-                })
+                Self::confirm_walk(s, in_copy, back, &t.term)
             } else {
-                s.step(back)
+                None
             };
             let s = s.clone();
             let t = &self.tabs[self.active];
@@ -4915,10 +4900,13 @@ impl App {
         if let Some((s, hit)) = confirmed {
             let t = &self.tabs[self.active];
             if let Some(mode) = self.copy.as_mut() {
-                // Even a query with no match replaces the mode's old search:
-                // `n` must not walk hits of a query that was confirmed and
-                // then abandoned.
-                mode.search = Some(LastSearch::of(t.id, t.term.abs_gen, s));
+                // A query with no match replaces the mode's old search: `n`
+                // must not walk hits of a query that was confirmed and then
+                // abandoned. An empty query was never confirmed, so the mode
+                // keeps its own.
+                if !s.query.is_empty() {
+                    mode.search = Some(LastSearch::of(t.id, t.term.abs_gen, s));
+                }
                 if let Some(hit) = hit {
                     mode.cursor = Anchor {
                         line: hit.line,
@@ -4931,7 +4919,6 @@ impl App {
                 self.copy_show();
             }
         }
-        self.search_gen += 1;
         self.redraw();
     }
 
@@ -4942,7 +4929,6 @@ impl App {
         if let Some(s) = s.as_ref() {
             self.show_current(s);
         }
-        self.search_gen += 1;
         self.redraw();
     }
 
@@ -5304,6 +5290,51 @@ impl App {
         last
     }
 
+    /// Where `Enter` lands the cursor. In copy-mode the walk is real: the hits
+    /// are recomputed first — a resize may have bumped `abs_gen` with the bar
+    /// open, and cached lines name a former world — and `at` is restored to
+    /// the exact hit it stood on (a line can hold two hits, and `run` only
+    /// preserves it by line). Nothing was current: the fresh scan decides,
+    /// and its first hit is current — stepping would skip it. Only a hit that
+    /// still points at content is taken; the fallback is the current hit, and
+    /// only when it is itself alive (`find` names live rows alone today, so
+    /// the guard is what keeps a future cache honest). Outside the mode the
+    /// bar just steps.
+    fn confirm_walk(
+        s: &mut tortty_core::search::Search,
+        in_copy: bool,
+        back: bool,
+        term: &tortty_core::Term,
+    ) -> Option<tortty_core::search::Hit> {
+        if !in_copy {
+            return s.step(back);
+        }
+        let cur = s.current();
+        s.run(term);
+        match cur {
+            None => return s.current(),
+            Some(c) => {
+                if let Some(i) = s
+                    .hits
+                    .iter()
+                    .position(|h| h.line == c.line && h.col == c.col)
+                {
+                    s.at = i;
+                }
+            },
+        }
+        match Self::step_to_alive(s, false, term.abs_gen, term) {
+            Some(h) => Some(h),
+            None => s.current().filter(|h| {
+                term.anchor_alive(&Anchor {
+                    line: h.line,
+                    col: h.col,
+                    gen: term.abs_gen,
+                })
+            }),
+        }
+    }
+
     /// Steps to the next hit that still points at content. Eviction or an
     /// alt-screen scroll can retire a cached line without touching `abs_gen`,
     /// and `step` wraps, so the walk is bounded at one turn of the hits — past
@@ -5346,7 +5377,10 @@ impl App {
     /// `B76`: the chord toggles — a second press leaves, like `q` does.
     fn enter_copy_mode(&mut self) {
         if self.copy.take().is_some() {
-            self.copy_exit();
+            // the take left `copy_exit`'s guard false: the mode's own
+            // selection and the frame request are ended by hand
+            self.tabs[self.active].sel = None;
+            self.ask_frame();
             return;
         }
         let t = &self.tabs[self.active];
@@ -5475,7 +5509,6 @@ impl App {
         else {
             return;
         };
-        mode.search = Some(LastSearch::of(tab, gen, s.clone()));
         let hit = Self::step_to_alive(&mut s, back, gen, &self.tabs[self.active].term);
         self.last_search = Some(LastSearch::of(tab, gen, s.clone()));
         mode.search = Some(LastSearch::of(tab, gen, s));
@@ -7369,6 +7402,68 @@ mod copy_mode_tests {
         assert_eq!(last, None, "a new generation discards it");
         let mut last = Some(stored.clone());
         assert_eq!(App::last_for_state(&mut last, 7, 3), Some(stored));
+    }
+
+    /// `Enter` recomputes the hits before walking, restores the exact hit it
+    /// stood on, and never lands the cursor on a dead line.
+    #[test]
+    fn confirm_walk_recomputes_restores_and_lands_on_a_live_hit() {
+        use tortty_core::{search::Search, Term};
+
+        // outside the mode: the bar just steps, no re-run
+        let mut t = Term::new(20, 3);
+        t.feed(b"alpha one\r\nbeta\r\nalpha two\r\n");
+        let mut s = Search::new("alpha");
+        s.run(&t);
+        assert_eq!(s.hits.len(), 2);
+        let stepped = App::confirm_walk(&mut s, false, false, &t);
+        assert_eq!(stepped.map(|h| h.line), s.hits.get(1).map(|h| h.line));
+
+        // inside the mode: steps to the next hit, and wraps at the end
+        let mut s = Search::new("alpha");
+        s.run(&t);
+        let hit = App::confirm_walk(&mut s, true, false, &t);
+        assert_eq!(hit.map(|h| h.line), s.hits.get(1).map(|h| h.line));
+        s.at = s.hits.len() - 1;
+        let wrapped = App::confirm_walk(&mut s, true, false, &t);
+        assert_eq!(wrapped.map(|h| h.line), s.hits.first().map(|h| h.line));
+
+        // two hits on one line: the exact position survives the re-run
+        let mut t2 = Term::new(30, 3);
+        t2.feed(b"alpha alpha\r\n");
+        let mut s = Search::new("alpha");
+        s.run(&t2);
+        assert_eq!(s.hits.len(), 2);
+        s.at = 1;
+        let hit = App::confirm_walk(&mut s, true, false, &t2);
+        assert_eq!(
+            hit,
+            Some(s.hits[0]),
+            "at was the second hit: the step
+            goes to the first, not to the second again"
+        );
+
+        // a resize rewrapped the content: the match deep in a long line
+        // moves to another absolute line, and the re-run finds it there
+        let mut t3 = Term::new(40, 3);
+        t3.feed(b"padding padding padding alpha end\r\n");
+        let mut s = Search::new("alpha");
+        s.run(&t3);
+        assert_eq!(s.hits[0].line, 0);
+        t3.resize_keep(10, 3, None); // abs_gen bump: the rewrap moves the hit
+        let hit = App::confirm_walk(&mut s, true, false, &t3);
+        assert!(hit.is_some());
+        assert_ne!(s.hits[0].line, 0, "the hits were recomputed");
+
+        // a query that matched nothing when typed, and content has grown:
+        // the first fresh hit is current (stepping would skip it)
+        let mut t4 = Term::new(20, 3);
+        let mut s = Search::new("alpha");
+        s.run(&t4);
+        assert_eq!(s.hits, [] as [tortty_core::search::Hit; 0]);
+        t4.feed(b"alpha now\r\n");
+        let hit = App::confirm_walk(&mut s, true, false, &t4);
+        assert_eq!(hit.map(|h| h.line), s.hits.first().map(|h| h.line));
     }
 
     #[test]
