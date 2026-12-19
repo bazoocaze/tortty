@@ -852,9 +852,10 @@ pub struct App {
     /// The scrollback search (`M-D`). While it is `Some`, the keyboard belongs to
     /// the query and the screen shows the matches; `Esc` closes it.
     search: Option<tortty_core::search::Search>,
-    /// The last search confirmed with `Enter`. `n`/`N` walk it even after the
-    /// bar is dismissed and copy-mode entered again.
-    last_search: Option<tortty_core::search::Search>,
+    /// The last search confirmed with `Enter`, owned by the tab where it was
+    /// confirmed and valid only at the same `abs_gen`. `n`/`N` walk it there
+    /// after the bar is dismissed; other tabs do not use it.
+    last_search: Option<LastSearch>,
     /// The copy-mode state (`B76`), while it lasts. `None` = normal.
     copy: Option<CopyMode>,
     /// Bumped whenever the highlight can change: it is what makes the renderer
@@ -4811,22 +4812,34 @@ impl App {
                 let confirmed = if let Some(s) = self.search.as_mut() {
                     let hit = if in_copy { s.current() } else { s.step(back) };
                     let s = s.clone();
-                    self.last_search = Some(s.clone());
+                    let t = &self.tabs[self.active];
+                    self.last_search = Some(LastSearch {
+                        tab: t.id,
+                        gen: t.term.abs_gen,
+                        search: s.clone(),
+                    });
                     self.show_current(&s);
                     Some((s, hit))
                 } else {
                     None
                 };
-                if let Some((s, Some(hit))) = confirmed {
+                if let Some((s, hit)) = confirmed {
                     if let Some(mode) = self.copy.as_mut() {
+                        // Even a query with no match replaces the mode's old
+                        // search: `n` must not walk hits of a query that was
+                        // confirmed and then abandoned.
                         mode.search = Some(s);
-                        mode.cursor = Anchor {
-                            line: hit.line,
-                            col: hit.col,
-                            gen: self.tabs[self.active].term.abs_gen,
-                        };
+                        if let Some(hit) = hit {
+                            mode.cursor = Anchor {
+                                line: hit.line,
+                                col: hit.col,
+                                gen: self.tabs[self.active].term.abs_gen,
+                            };
+                        }
                     }
-                    self.copy_show();
+                    if hit.is_some() {
+                        self.copy_show();
+                    }
                 }
                 self.search_gen += 1;
                 self.redraw();
@@ -5226,13 +5239,28 @@ impl App {
     // ------------------------------------------------------------ copy-mode
 
     /// Which search `n`/`N` walks: the open bar first, then the one the mode
-    /// came in with, then the last one confirmed with `Enter`.
+    /// came in with, then the last one confirmed with `Enter` in this tab and
+    /// `abs_gen`.
     fn search_for_copy(
         bar: Option<tortty_core::search::Search>,
         own: Option<tortty_core::search::Search>,
         last: Option<tortty_core::search::Search>,
     ) -> Option<tortty_core::search::Search> {
         bar.or(own).or(last)
+    }
+
+    /// The last search usable at `(tab, gen)`: another tab does not inherit it,
+    /// and a new `abs_gen` discards it.
+    fn last_for_state(last: &mut Option<LastSearch>, tab: u64, gen: u64) -> Option<LastSearch> {
+        let l = last.as_ref()?;
+        if l.tab != tab {
+            return None;
+        }
+        if l.gen != gen {
+            *last = None;
+            return None;
+        }
+        Some(l.clone())
     }
 
     /// `B76`: the chord toggles — a second press leaves, like `q` does.
@@ -5350,21 +5378,24 @@ impl App {
     /// (and the view, like the bar's `Enter`). Without a search there is
     /// nothing to walk — the mode keeps the query the bar last saw.
     fn copy_search(&mut self, back: bool) {
+        let tab = self.tabs[self.active].id;
+        let gen = self.tabs[self.active].term.abs_gen;
+        let last = Self::last_for_state(&mut self.last_search, tab, gen).map(|l| l.search);
         let hit = {
             let Some(mode) = &mut self.copy else {
                 return;
             };
-            mode.search = Self::search_for_copy(
-                self.search.clone(),
-                mode.search.clone(),
-                self.last_search.clone(),
-            );
+            mode.search = Self::search_for_copy(self.search.clone(), mode.search.clone(), last);
             let Some(s) = mode.search.as_mut() else {
                 return;
             };
             s.step(back);
             let hit = s.current();
-            self.last_search = Some(s.clone());
+            self.last_search = Some(LastSearch {
+                tab,
+                gen,
+                search: s.clone(),
+            });
             hit
         };
         if let Some(h) = hit {
@@ -5512,6 +5543,15 @@ impl App {
             w.set_title(&format!("{title} - tortty"));
         }
     }
+}
+
+/// The one last search of the app, owned by the tab that confirmed it and
+/// discarded when that tab's `abs_gen` changes.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct LastSearch {
+    tab: u64,
+    gen: u64,
+    search: tortty_core::search::Search,
 }
 
 /// `B76`: the copy-mode state — a cursor over the grid and the scrollback that
@@ -7182,7 +7222,7 @@ mod tests {
 
 #[cfg(test)]
 mod copy_mode_tests {
-    use super::{App, CopyMode};
+    use super::{App, CopyMode, LastSearch};
     use tortty_core::Anchor;
 
     fn at(line: i64, col: usize) -> Anchor {
@@ -7208,6 +7248,27 @@ mod copy_mode_tests {
             App::search_for_copy(Some(bar.clone()), None, Some(last)),
             Some(bar)
         );
+    }
+
+    #[test]
+    fn the_last_search_belongs_to_its_tab_and_generation() {
+        use tortty_core::search::Search;
+        let stored = LastSearch {
+            tab: 7,
+            gen: 3,
+            search: Search::new("error"),
+        };
+        let mut last = Some(stored.clone());
+        assert_eq!(App::last_for_state(&mut last, 8, 3), None);
+        assert_eq!(
+            last,
+            Some(stored.clone()),
+            "another tab does not discard it"
+        );
+        assert_eq!(App::last_for_state(&mut last, 7, 4), None);
+        assert_eq!(last, None, "a new generation discards it");
+        let mut last = Some(stored.clone());
+        assert_eq!(App::last_for_state(&mut last, 7, 3), Some(stored));
     }
 
     /// Nothing is drawn as a selection before the first `Space`: the cursor is
