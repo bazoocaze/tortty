@@ -852,6 +852,9 @@ pub struct App {
     /// The scrollback search (`M-D`). While it is `Some`, the keyboard belongs to
     /// the query and the screen shows the matches; `Esc` closes it.
     search: Option<tortty_core::search::Search>,
+    /// The last search confirmed with `Enter`. `n`/`N` walk it even after the
+    /// bar is dismissed and copy-mode entered again.
+    last_search: Option<tortty_core::search::Search>,
     /// The copy-mode state (`B76`), while it lasts. `None` = normal.
     copy: Option<CopyMode>,
     /// Bumped whenever the highlight can change: it is what makes the renderer
@@ -991,6 +994,7 @@ impl App {
             .map(|seg| std::time::Instant::now() + std::time::Duration::from_secs(seg));
         App {
             search: None,
+            last_search: None,
             search_gen: 0,
             copy: None,
             opts,
@@ -4800,12 +4804,29 @@ impl App {
             },
             Some(NamedKey::Enter) => {
                 let back = k.mods.shift_key();
-                if let Some(s) = self.search.as_mut() {
-                    if let Some(hit) = s.step(back) {
-                        let _ = hit;
-                    }
+                let in_copy = self.copy.is_some();
+                // Inside copy-mode `Enter` confirms: the cursor joins the hit
+                // the view is already on, and `n` walks from there. Outside it
+                // `Enter` keeps stepping through the matches.
+                let confirmed = if let Some(s) = self.search.as_mut() {
+                    let hit = if in_copy { s.current() } else { s.step(back) };
                     let s = s.clone();
+                    self.last_search = Some(s.clone());
                     self.show_current(&s);
+                    Some((s, hit))
+                } else {
+                    None
+                };
+                if let Some((s, Some(hit))) = confirmed {
+                    if let Some(mode) = self.copy.as_mut() {
+                        mode.search = Some(s);
+                        mode.cursor = Anchor {
+                            line: hit.line,
+                            col: hit.col,
+                            gen: self.tabs[self.active].term.abs_gen,
+                        };
+                    }
+                    self.copy_show();
                 }
                 self.search_gen += 1;
                 self.redraw();
@@ -5204,6 +5225,16 @@ impl App {
 
     // ------------------------------------------------------------ copy-mode
 
+    /// Which search `n`/`N` walks: the open bar first, then the one the mode
+    /// came in with, then the last one confirmed with `Enter`.
+    fn search_for_copy(
+        bar: Option<tortty_core::search::Search>,
+        own: Option<tortty_core::search::Search>,
+        last: Option<tortty_core::search::Search>,
+    ) -> Option<tortty_core::search::Search> {
+        bar.or(own).or(last)
+    }
+
     /// `B76`: the chord toggles — a second press leaves, like `q` does.
     fn enter_copy_mode(&mut self) {
         if self.copy.take().is_some() {
@@ -5323,14 +5354,18 @@ impl App {
             let Some(mode) = &mut self.copy else {
                 return;
             };
-            if self.search.is_some() {
-                mode.search = self.search.clone();
-            }
+            mode.search = Self::search_for_copy(
+                self.search.clone(),
+                mode.search.clone(),
+                self.last_search.clone(),
+            );
             let Some(s) = mode.search.as_mut() else {
                 return;
             };
             s.step(back);
-            s.current()
+            let hit = s.current();
+            self.last_search = Some(s.clone());
+            hit
         };
         if let Some(h) = hit {
             let t = &mut self.tabs[self.active];
@@ -5351,8 +5386,8 @@ impl App {
     }
 
     /// The mode owns the keyboard: every real key is eaten (the child never
-    /// sees one while the mode lasts). The chords were already served above —
-    /// `ctrl+shift+f` opens the search from inside the mode, as tmux's `/`.
+    /// sees one while the mode lasts). The chords were already served above;
+    /// `/` is the mode's own key to open the search, beside `ctrl+shift+f`.
     fn copy_mode_key(&mut self, k: &KeyIn<'_>) -> bool {
         use winit::keyboard::NamedKey;
         let cols = self.tabs[self.active].term.cols as i64;
@@ -5394,6 +5429,10 @@ impl App {
                         },
                         'q' => {
                             self.copy_exit();
+                            return true;
+                        },
+                        '/' => {
+                            self.open_search();
                             return true;
                         },
                         'n' => self.copy_search(false),
@@ -7143,11 +7182,32 @@ mod tests {
 
 #[cfg(test)]
 mod copy_mode_tests {
-    use super::CopyMode;
+    use super::{App, CopyMode};
     use tortty_core::Anchor;
 
     fn at(line: i64, col: usize) -> Anchor {
         Anchor { line, col, gen: 7 }
+    }
+
+    #[test]
+    fn the_last_search_answers_n_after_the_bar_is_dismissed() {
+        use tortty_core::search::Search;
+        let last = Search::new("error");
+        let own = Search::new("warn");
+        let bar = Search::new("fail");
+        assert_eq!(App::search_for_copy(None, None, None), None);
+        assert_eq!(
+            App::search_for_copy(None, None, Some(last.clone())),
+            Some(last.clone())
+        );
+        assert_eq!(
+            App::search_for_copy(None, Some(own.clone()), Some(last.clone())),
+            Some(own)
+        );
+        assert_eq!(
+            App::search_for_copy(Some(bar.clone()), None, Some(last)),
+            Some(bar)
+        );
     }
 
     /// Nothing is drawn as a selection before the first `Space`: the cursor is

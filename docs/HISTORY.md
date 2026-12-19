@@ -3,6 +3,15 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-15 — the copy-mode search keeps its place
+
+- `n`/`N` took the bar's search only on the first press, and only while the
+  bar was open: search, dismiss, enter copy-mode, `n` did nothing. `Enter`
+  now records the query as the last search, and `n`/`N` fall back to it when
+  the bar is closed. Inside copy-mode `/` opens the search, `Enter` confirms
+  it with the cursor on the current match, and `n` walks from there. The
+  search chord remains `Ctrl+Shift+F` in the config; `/` is a key of the mode.
+
 ## 2026-12-15 — SIGHUP and SIGINT exit without a dump
 
 - `install_triggers` now handles `SIGHUP` and `SIGINT` with the same

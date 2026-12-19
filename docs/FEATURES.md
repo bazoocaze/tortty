@@ -464,7 +464,9 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   `PgUp`/`PgDn` move more; `Space` anchors the selection, again releases;
   `v` takes whole lines (a full-width block) instead of the flow a drag
   takes; `y` copies (`CLIPBOARD` + `PRIMARY`) and leaves, `q`/`Esc` leave
-  without copying; `n`/`N` walk the matches of the last search. The mode
+  without copying; `/` opens the search from inside the mode (`Ctrl+Shift+F`
+  works there too), `Enter` confirms it with the cursor on the current match,
+  and `n`/`N` walk the last confirmed match after the bar is dismissed. The mode
   draws with the selection's own ink — the span is `Tab::sel`, so there is
   nothing new under the renderer — and **nothing is selected until `Space`**:
   before the first anchor the only indicator is the cursor, which the mode
