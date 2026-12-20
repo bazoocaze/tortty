@@ -1345,6 +1345,57 @@ impl Session {
     }
 }
 
+impl Session {
+    pub(crate) fn children_gone(&mut self) -> bool {
+        let front = self
+            .tabs
+            .iter_mut()
+            .all(|t| t.pty.as_mut().is_none_or(Pty::child_exited));
+        let parked = self.parked.iter_mut().all(|w| {
+            w.tabs
+                .iter_mut()
+                .all(|t| t.pty.as_mut().is_none_or(Pty::child_exited))
+        });
+        front && parked
+    }
+
+    pub(crate) fn hangup_all(&mut self) {
+        for t in &mut self.tabs {
+            if let Some(p) = t.pty.as_mut() {
+                p.hangup();
+            }
+        }
+        for w in &mut self.parked {
+            for t in &mut w.tabs {
+                if let Some(p) = t.pty.as_mut() {
+                    p.hangup();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn exited_tab(&mut self) -> Option<usize> {
+        (0..self.tabs.len()).find(|&i| self.tabs[i].pty.as_mut().is_some_and(Pty::child_exited))
+    }
+
+    pub(crate) fn resize_tabs(&mut self, cols: usize, rows: usize, cell: (f32, f32)) {
+        // the parser needs the same cell size to answer `CSI 14/16 t` and for
+        // the default `c=`/`r=` of images (H9). It was the core's 10x19 default:
+        // the image came out 5x3 cells instead of 4x2 in a 15x29 cell.
+        let cell_u = (cell.0.max(1.0) as u32, cell.1.max(1.0) as u32);
+        for t in &mut self.tabs {
+            t.term.cell_size = cell_u;
+            if cols != t.term.cols || rows != t.term.rows {
+                t.sel = t.term.resize_keep(cols, rows, t.sel);
+                if let Some(pty) = t.pty.as_mut() {
+                    pty.resize(cols as u16, rows as u16, cell);
+                }
+                t.view_off = 0;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1971,5 +2022,58 @@ mod tests {
         assert!(s.eof);
         assert!(out.blink_text.is_none());
         assert!(out.clipboard.is_none());
+    }
+
+    #[test]
+    fn a_session_without_live_children_has_children_gone() {
+        let mut s = Session::new(Tab::new(10, 4));
+        s.parked = vec![workspace("parked")];
+        assert!(s.children_gone(), "no pty anywhere");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        let dir = std::env::temp_dir();
+        let pty = Pty::spawn(
+            Some("exec sleep 30"),
+            None,
+            Some(dir.as_path()),
+            80,
+            24,
+            (8.0, 16.0),
+            tx,
+            wake,
+        )
+        .expect("a pty with a child in it");
+        s.tabs[0].pty = Some(pty);
+        assert!(!s.children_gone(), "the live child is still there");
+        s.hangup_all();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !s.children_gone() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(s.children_gone(), "the hangup ends the child");
+    }
+
+    #[test]
+    fn the_resize_reflows_every_front_tab_and_clears_the_view() {
+        let mut s = Session::new(Tab::new(10, 4));
+        s.tabs.push(Tab::new(10, 4));
+        s.tabs[0].view_off = 3;
+        s.tabs[1].view_off = 2;
+        s.parked = vec![workspace("parked")];
+        s.parked[0].tabs[0].view_off = 5;
+        s.resize_tabs(20, 6, (10.0, 20.0));
+        for t in s.tabs() {
+            assert_eq!((t.term.cols, t.term.rows), (20, 6));
+            assert_eq!(t.view_off, 0);
+            assert_eq!(t.term.cell_size, (10, 20));
+        }
+        let parked = &s.parked[0].tabs[0];
+        assert_eq!((parked.term.cols, parked.term.rows), (10, 4));
+        assert_eq!(parked.view_off, 5);
+        // same grid: only the cell size is refreshed, the view stays
+        s.tabs[0].view_off = 4;
+        s.resize_tabs(20, 6, (12.0, 24.0));
+        assert_eq!(s.tabs[0].view_off, 4);
+        assert_eq!(s.tabs[0].term.cell_size, (12, 24));
     }
 }

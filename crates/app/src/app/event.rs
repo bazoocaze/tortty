@@ -14,7 +14,6 @@ use crate::glyph::Fonts;
 use crate::log;
 use crate::platform;
 use crate::prof;
-use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
 use crate::session::{Mark, FLASH_DUR};
 
@@ -372,12 +371,7 @@ impl ApplicationHandler<UserEvent> for App {
         // the whole app even with another workspace parked. The death of the
         // child has to enter the **same** path as
         // `close_tab_at`.
-        if let Some(morta) = (0..self.session.tabs.len()).find(|&i| {
-            self.session.tabs[i]
-                .pty
-                .as_mut()
-                .is_some_and(Pty::child_exited)
-        }) {
+        if let Some(morta) = self.session.exited_tab() {
             self.drain();
             self.close_tab_at(morta);
             if self.exiting {

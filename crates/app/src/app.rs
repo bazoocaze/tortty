@@ -2633,7 +2633,7 @@ impl App {
         let (ch, _cw, side) = self.renderer.as_ref().map_or((0.0, 0.0, 0.0), |r| {
             (r.fonts.ch, r.fonts.cw, self.side_w(r.fonts.cw))
         });
-        let bar = ch * f32::from(u8::from(self.session.tabs.len() > 1));
+        let bar = ch * f32::from(u8::from(self.session.tabs().len() > 1));
         if let Some(r) = self.renderer.as_mut() {
             r.set_bar(bar);
             r.set_side(side);
@@ -2641,20 +2641,7 @@ impl App {
         }
         let (cols, rows) = self.grid_from_px(w, h);
         let cell = self.cell_px();
-        // the parser needs the same cell size to answer `CSI 14/16 t` and for
-        // the default `c=`/`r=` of images (H9). It was the core's 10x19 default:
-        // the image came out 5x3 cells instead of 4x2 in a 15x29 cell.
-        let cell_u = (cell.0.max(1.0) as u32, cell.1.max(1.0) as u32);
-        for t in &mut self.session.tabs {
-            t.term.cell_size = cell_u;
-            if cols != t.term.cols || rows != t.term.rows {
-                t.sel = t.term.resize_keep(cols, rows, t.sel);
-                if let Some(pty) = t.pty.as_mut() {
-                    pty.resize(cols as u16, rows as u16, cell);
-                }
-                t.view_off = 0;
-            }
-        }
+        self.session.resize_tabs(cols, rows, cell);
         if !self.session.spawned {
             if let Some(wake) = self.wake.clone() {
                 self.session.spawned = true;
@@ -4199,41 +4186,15 @@ impl App {
         if !writes_content {
             return; // nothing is written, nothing to wait for
         }
-        for t in &mut self.session.tabs {
-            if let Some(p) = t.pty.as_mut() {
-                p.hangup();
-            }
-        }
-        for w in &mut self.session.parked {
-            for t in &mut w.tabs {
-                if let Some(p) = t.pty.as_mut() {
-                    p.hangup();
-                }
-            }
-        }
+        self.session.hangup_all();
         let deadline = std::time::Instant::now() + Duration::from_millis(FAREWELL_MS);
         loop {
             self.drain();
-            if std::time::Instant::now() >= deadline || self.children_gone() {
+            if std::time::Instant::now() >= deadline || self.session.children_gone() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-    }
-
-    /// True when every pty of the session has no child left.
-    fn children_gone(&mut self) -> bool {
-        let front = self
-            .session
-            .tabs
-            .iter_mut()
-            .all(|t| t.pty.as_mut().is_none_or(Pty::child_exited));
-        let parked = self.session.parked.iter_mut().all(|w| {
-            w.tabs
-                .iter_mut()
-                .all(|t| t.pty.as_mut().is_none_or(Pty::child_exited))
-        });
-        front && parked
     }
 }
 
