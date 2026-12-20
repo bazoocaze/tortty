@@ -389,7 +389,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         // the layout goes first: it is read out of `/proc/<pid>/cwd`, and
         // `last_words` is what takes the children away (`B51`)
-        let layout = self.session_layout();
+        let layout = self.session.layout();
         self.last_words();
         self.save_geometry(layout);
         if prof::enabled() || self.opts.prof {

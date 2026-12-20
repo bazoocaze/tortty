@@ -3563,54 +3563,9 @@ impl App {
             layout,
         });
         if self.opts.cfg.restore_state == RestoreState::Content {
-            crate::state::save_snapshots(&self.session_snapshots());
+            crate::state::save_snapshots(&self.session.snapshots());
         } else {
             crate::state::save_snapshots(&[]); // the key turned the content off
-        }
-    }
-
-    /// The content of every tab, ready for `state::save_snapshots` (`B45`).
-    fn session_snapshots(&self) -> Vec<(usize, usize, Vec<u8>)> {
-        let mut out = Vec::new();
-        let mut parked = self.session.parked.iter();
-        for j in 0..self.session.ws_count() {
-            let tabs: &[Tab] = if j == self.session.ws_idx {
-                &self.session.tabs
-            } else if let Some(w) = parked.next() {
-                &w.tabs
-            } else {
-                continue;
-            };
-            for (k, t) in tabs.iter().enumerate() {
-                out.push((j, k, t.term.snapshot()));
-            }
-        }
-        out
-    }
-
-    /// The workspaces and tabs as they are now, for the next run (`M-I`).
-    fn session_layout(&self) -> crate::state::Layout {
-        use crate::state::{Layout, WorkspaceMemory};
-        let memory = |name: &str, tabs: &[Tab]| WorkspaceMemory {
-            name: name.to_string(),
-            cwds: tabs
-                .iter()
-                .map(|t| t.cwd().map(|p| p.display().to_string()))
-                .collect(),
-        };
-        let mut workspaces = Vec::with_capacity(self.session.ws_count());
-        let mut parked = self.session.parked.iter();
-        for j in 0..self.session.ws_count() {
-            if j == self.session.ws_idx {
-                workspaces.push(memory(&self.session.ws_name, &self.session.tabs));
-            } else if let Some(w) = parked.next() {
-                workspaces.push(memory(&w.name, &w.tabs));
-            }
-        }
-        Layout {
-            workspaces,
-            ws: self.session.ws_idx,
-            tab: self.session.active,
         }
     }
 

@@ -1060,6 +1060,35 @@ impl Session {
     }
 }
 
+impl Session {
+    pub(crate) fn snapshots(&self) -> Vec<(usize, usize, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (j, w) in self.workspaces().enumerate() {
+            for (k, t) in w.tabs.iter().enumerate() {
+                out.push((j, k, t.term.snapshot()));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn layout(&self) -> crate::state::Layout {
+        use crate::state::{Layout, WorkspaceMemory};
+        let memory = |name: &str, tabs: &[Tab]| WorkspaceMemory {
+            name: name.to_string(),
+            cwds: tabs
+                .iter()
+                .map(|t| t.cwd().map(|p| p.display().to_string()))
+                .collect(),
+        };
+        let workspaces = self.workspaces().map(|w| memory(w.name, w.tabs)).collect();
+        Layout {
+            workspaces,
+            ws: self.ws_idx,
+            tab: self.active,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1596,5 +1625,40 @@ mod tests {
         assert_eq!(s.parked[1].name, "");
         assert!(!s.start_rename(3));
         assert!(!s.finish_rename(true));
+    }
+
+    #[test]
+    fn the_layout_and_the_snapshots_follow_the_logical_order() {
+        let mut s = Session::new(Tab::new(10, 4));
+        s.ws_name = "front".into();
+        s.tabs[0].term.feed(b"front-0");
+        s.tabs.push(Tab::new(10, 4));
+        s.tabs[1].term.feed(b"front-1");
+        s.active = 1;
+        let mut a = workspace("a");
+        a.tabs[0].term.feed(b"a-0");
+        let mut b = workspace("b");
+        b.tabs[0].term.feed(b"b-0");
+        b.tabs.push(Tab::new(10, 4));
+        b.tabs[1].term.feed(b"b-1");
+        s.parked = vec![a, b];
+        s.ws_idx = 1;
+
+        let layout = s.layout();
+        let names: Vec<&str> = layout.workspaces.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, vec!["a", "front", "b"]);
+        assert_eq!(layout.workspaces[1].cwds.len(), 2);
+        assert_eq!(layout.ws, 1);
+        assert_eq!(layout.tab, 1);
+
+        let snaps = s.snapshots();
+        let at: Vec<(usize, usize)> = snaps.iter().map(|(ws, tab, _)| (*ws, *tab)).collect();
+        assert_eq!(at, vec![(0, 0), (1, 0), (1, 1), (2, 0), (2, 1)]);
+        let bytes: Vec<Vec<u8>> = snaps.into_iter().map(|(_, _, b)| b).collect();
+        assert_eq!(bytes[0], s.parked[0].tabs[0].term.snapshot());
+        assert_eq!(bytes[1], s.tabs[0].term.snapshot());
+        assert_eq!(bytes[2], s.tabs[1].term.snapshot());
+        assert_eq!(bytes[3], s.parked[1].tabs[0].term.snapshot());
+        assert_eq!(bytes[4], s.parked[1].tabs[1].term.snapshot());
     }
 }
