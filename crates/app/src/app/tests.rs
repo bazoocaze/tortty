@@ -208,33 +208,6 @@ fn the_menu_row_repaints_like_a_button() {
     assert!(!hover_draws(row0, row0));
 }
 
-/// A receipt, a warning and an error do not share the time on screen: the
-/// first is read in a glance, the others carry something to act on.
-#[test]
-fn an_error_stays_longer_than_a_receipt() {
-    let ok = Toast::new("Opening", "https://x", Severity::Ok);
-    let err = Toast::new("Link failed", "xdg-open: no method", Severity::Err);
-    let warn = Toast::new("Security warning", "debug socket enabled", Severity::Warn);
-    // a mode announcing itself has nothing to act on, so it is read like a
-    // receipt: it stays as long as a glance takes
-    let info = Toast::new("Copy mode", "", Severity::Info);
-    assert_eq!(ok.life, TOAST_OK);
-    assert_eq!(err.life, TOAST_LONG);
-    assert_eq!(warn.life, TOAST_LONG);
-    assert_eq!(info.life, TOAST_OK);
-    assert!(ok.life < warn.life);
-}
-
-/// Two notices are the same only when both lines are: the title alone would
-/// merge "link refused" of two different links into one count.
-#[test]
-fn the_same_notice_needs_both_lines() {
-    let t = Toast::new("Link refused", "http://a", Severity::Err);
-    assert!(t.same("Link refused", "http://a"));
-    assert!(!t.same("Link refused", "http://b"), "another link");
-    assert!(!t.same("Link failed", "http://a"), "another title");
-}
-
 #[test]
 fn a_legacy_workspace_name_is_dropped_on_restore() {
     // what the old default wrote, for the workspace it numbered

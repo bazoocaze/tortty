@@ -6,6 +6,7 @@ mod app;
 mod atlas;
 mod checks_app;
 mod chrome;
+mod chrome_state;
 mod cli;
 mod clip;
 mod damage;

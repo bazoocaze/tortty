@@ -18,7 +18,7 @@ use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
 
 use super::{
-    debug_read_only, hover_draws, notice_config, App, Mark, Toast, UserEvent, BLINK_MS, FLASH_DUR,
+    debug_read_only, hover_draws, notice_config, App, Mark, UserEvent, BLINK_MS, FLASH_DUR,
 };
 
 impl ApplicationHandler<UserEvent> for App {
@@ -329,8 +329,8 @@ impl ApplicationHandler<UserEvent> for App {
 
         // an expired toast leaves the screen (nobody else would take it out),
         // and the turn goes to whatever was waiting in the queue
-        if self.toast.as_ref().is_some_and(Toast::expired) {
-            self.drop_toast();
+        if self.chrome.expire_toast() {
+            self.ask_frame();
         }
 
         // blink: wake up on the next phase flip; redraw only when it really

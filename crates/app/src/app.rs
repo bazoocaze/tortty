@@ -15,6 +15,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, UserAttentionType, Window};
 
+use crate::chrome_state::Chrome;
 use crate::cli::Options;
 use crate::clip::{Clip, Wrote};
 use crate::debugsock::{self, DebugServer};
@@ -24,7 +25,7 @@ use crate::log;
 use crate::platform;
 use crate::prof;
 use crate::pty::Pty;
-use crate::render::{Renderer, Severity, ToastText};
+use crate::render::{Renderer, Severity};
 
 mod event;
 
@@ -96,55 +97,6 @@ pub enum Mark {
     /// The user was elsewhere: stays until the tab is visited.
     UntilVisit,
 }
-
-struct Toast {
-    title: String,
-    /// Second level: the line and the key, the path, the text the program sent.
-    detail: String,
-    severity: Severity,
-    /// How long it stays. Comes from the severity — a receipt is read faster
-    /// than an error — except for a notification, which keeps the time the badge
-    /// floor assumes.
-    life: Duration,
-    since: std::time::Instant,
-    /// How many equal messages arrived in a row (the toast adds up, it does not
-    /// stack).
-    times: u32,
-}
-
-impl Toast {
-    fn new(title: &str, detail: &str, severity: Severity) -> Toast {
-        Toast {
-            title: title.to_string(),
-            detail: detail.to_string(),
-            severity,
-            life: match severity {
-                Severity::Ok | Severity::Info => TOAST_OK,
-                Severity::Warn | Severity::Err => TOAST_LONG,
-            },
-            since: std::time::Instant::now(),
-            times: 1,
-        }
-    }
-
-    /// Same words twice in a row: it is the same notice, and the count is what
-    /// grew. The clock is **not** restarted — a program repeating itself must not
-    /// pin the box to the screen (`B8`).
-    fn same(&self, title: &str, detail: &str) -> bool {
-        self.title == title && self.detail == detail
-    }
-
-    fn expired(&self) -> bool {
-        self.since.elapsed() > self.life
-    }
-}
-
-/// A receipt is read in a glance: 3 s. A warning or an error carries something to
-/// read and act on: 10 s. No key takes the toast out — a notice that vanishes
-/// before it can be read is a notice that was never delivered — but a click does,
-/// because that is the owner saying they have read it.
-const TOAST_OK: Duration = Duration::from_secs(3);
-const TOAST_LONG: Duration = Duration::from_secs(10);
 
 /// Why a copy can fail at all: `arboard` speaks X11, so a session with no
 /// `DISPLAY` — no `XWayland` to bridge it — has no clipboard, and no code here
@@ -937,13 +889,9 @@ pub struct App {
     blink_text: bool,
     /// Draw gate (G16/B28/G15): ~16 ms pacing and `?2026` held back.
     gate: crate::frame::Gate,
-    /// Notice on screen (config error, notification). One at a time: it goes away
-    /// alone, with a click, or gives its turn to the next one.
-    toast: Option<Toast>,
-    /// Notices that arrived while another one was on screen (the python's
-    /// revealer had the same queue: an aviso does not overwrite the one being
-    /// read).
-    toast_queue: Vec<Toast>,
+    /// Interaction state of the chrome around the grid: toast, menu, pointer,
+    /// drags and wheel.
+    chrome: Chrome,
     /// File errors at startup, which can only become a toast once the window
     /// exists (in the terminal `stderr` is gone; in a graphical session, same).
     startup_errs: Vec<tortty_core::config::Error>,
@@ -1041,8 +989,7 @@ impl App {
             blink_phase: true,
             blink_text: false,
             gate: crate::frame::Gate::default(),
-            toast: None,
-            toast_queue: Vec::new(),
+            chrome: Chrome::new(),
             startup_errs: Vec::new(),
             cfg_errors: Vec::new(),
             debug: None,
@@ -1379,6 +1326,7 @@ impl App {
         let layout = self.chrome_layout();
         let menu = self.menu_layout();
         let toast = self
+            .chrome
             .toast_text()
             .and_then(|t| crate::chrome::Toast::build(metrics, &t.title, &t.detail));
         let scrollbar = self.scrollbar();
@@ -2257,7 +2205,9 @@ impl App {
         // the notice is over the chrome and the grid and under the menu: any
         // button dismisses it and nothing behind it hears the press
         if hit == crate::chrome::Hit::Toast && state == ElementState::Pressed {
-            self.drop_toast();
+            if self.chrome.drop_toast() {
+                self.ask_frame();
+            }
             self.press_ours = true;
             return;
         }
@@ -3437,87 +3387,8 @@ impl App {
     /// A **different** notice does not overwrite the one being read: it waits in
     /// the queue and takes the screen when its turn comes.
     fn toast(&mut self, title: &str, detail: &str, severity: Severity) {
-        self.toast_for(title, detail, severity, None);
-    }
-
-    /// Same, with the time on screen chosen by the caller. A notification keeps
-    /// the 8 s the badge floor assumes, which is neither the receipt's 3 s nor
-    /// the error's 10 s.
-    fn toast_for(&mut self, title: &str, detail: &str, severity: Severity, life: Option<Duration>) {
-        let mut t = Toast::new(title, detail, severity);
-        if let Some(life) = life {
-            t.life = life;
-        }
-        // the level of the line is the severity of the box: a warning on screen is
-        // a warning in the file, and the area says it was a toast
-        log::line(
-            severity.level(),
-            "toast",
-            &format!(
-                "{title}{}{detail}",
-                if detail.is_empty() { "" } else { " — " }
-            ),
-        );
-        // The same words again — on screen or already waiting — only raise the
-        // count; anything else waits behind whatever is being read. A repeat must
-        // not restart the clock, or a program that repeats itself pins the box to
-        // the screen (`B8`).
-        let seen = self
-            .toast
-            .iter_mut()
-            .chain(self.toast_queue.iter_mut())
-            .find(|t| t.same(title, detail));
-        if let Some(seen) = seen {
-            seen.times += 1;
-            self.ask_frame();
-            return;
-        }
-        self.toast_queue.push(t);
-        self.next_toast();
-    }
-
-    /// Gives the screen to the next notice when it is free. Called on arrival and
-    /// when the visible one leaves.
-    fn next_toast(&mut self) {
-        if self.toast.is_some() {
-            return;
-        }
-        if let Some(t) = (!self.toast_queue.is_empty()).then(|| self.toast_queue.remove(0)) {
-            self.toast = Some(t);
-        }
+        self.chrome.toast(title, detail, severity);
         self.ask_frame();
-    }
-
-    /// Takes the notice out of the screen (the clock ran out or the owner
-    /// clicked) and gives the turn to whatever was waiting.
-    fn drop_toast(&mut self) {
-        if self.toast.take().is_none() {
-            return;
-        }
-        self.next_toast();
-    }
-
-    /// Toast for the renderer, with the count when there was a repeat.
-    fn toast_text(&self) -> Option<ToastText> {
-        let t = self.toast.as_ref()?;
-        if t.expired() {
-            return None;
-        }
-        let detail = if t.detail.is_empty() {
-            String::new()
-        } else {
-            t.detail.clone()
-        };
-        let title = if t.times > 1 {
-            format!("{} (×{})", t.title, t.times)
-        } else {
-            t.title.clone()
-        };
-        Some(ToastText {
-            title,
-            detail,
-            severity: t.severity,
-        })
     }
 
     /// One audible BEL to our stdout (a real terminal beeps; in a graphical
@@ -3714,7 +3585,7 @@ impl App {
         self.apply_divider();
         self.clamp_cards();
         let blink = self.blink();
-        let toast = self.toast_text();
+        let toast = self.chrome.toast_text();
         let tabs = if self.tabs.len() > 1 {
             Some(self.tabinfo())
         } else {
@@ -3944,15 +3815,8 @@ impl App {
                     },
                     // the notice on screen and how many are waiting behind it:
                     // a probe checking the box does not have to read pixels
-                    "toast": self.toast.as_ref().filter(|t| !t.expired()).map(|t| {
-                        serde_json::json!({
-                            "title": t.title,
-                            "detail": t.detail,
-                            "severity": format!("{:?}", t.severity),
-                            "times": t.times,
-                        })
-                    }),
-                    "toast_queue": self.toast_queue.len(),
+                    "toast": self.chrome.toast_debug(),
+                    "toast_queue": self.chrome.toast_queue_len(),
                     "placements": self.tabs[self.active]
                         .term
                         .graphics
