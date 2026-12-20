@@ -156,43 +156,6 @@ fn the_hover_frame_follows_the_pointer_crossing_a_button() {
     assert!(!hover_draws(tab0, tab0));
 }
 
-/// `B82`: what the pointer does to the open menu's lit row. A row hands its
-/// index, a row that cannot be used lights nothing (the screen draws it dim
-/// and `Enter` must not run it), the box's gutter lights nothing, and outside
-/// the box the answer is left to the arrow keys.
-#[test]
-fn the_menu_lights_a_row_the_pointer_stands_on() {
-    use crate::chrome::Hit;
-    let enabled = [false, true, false, true];
-    assert_eq!(
-        menu_hover(Hit::MenuRow(1), false, &enabled),
-        MenuLit::Row(1)
-    );
-    assert_eq!(
-        menu_hover(Hit::MenuRow(3), false, &enabled),
-        MenuLit::Row(3)
-    );
-    // the row that cannot be used: nothing lit, so `Enter` falls back to the
-    // first usable one instead of running an invisible index
-    assert_eq!(
-        menu_hover(Hit::MenuRow(0), true, &enabled),
-        MenuLit::Nothing
-    );
-    assert_eq!(
-        menu_hover(Hit::MenuRow(2), true, &enabled),
-        MenuLit::Nothing
-    );
-    // the box's own gutter, and the world outside it
-    assert_eq!(menu_hover(Hit::Menu, true, &enabled), MenuLit::Nothing);
-    assert_eq!(menu_hover(Hit::Menu, false, &enabled), MenuLit::Keep);
-    assert_eq!(menu_hover(Hit::Grid, false, &enabled), MenuLit::Keep);
-    // an index the list does not have is not a usable row either
-    assert_eq!(
-        menu_hover(Hit::MenuRow(9), true, &enabled),
-        MenuLit::Nothing
-    );
-}
-
 /// `B82`: a row of the open menu is a button — the pointer entering it,
 /// leaving it and stepping to the next row all repaint, and the box's own
 /// padding is not a row.

@@ -15,7 +15,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, UserAttentionType, Window};
 
-use crate::chrome_state::Chrome;
+use crate::chrome_state::{Chrome, MenuState};
 use crate::cli::Options;
 use crate::clip::{Clip, Wrote};
 use crate::debugsock::{self, DebugServer};
@@ -321,7 +321,7 @@ fn tally(t: &tortty_core::term::SyncTrace) -> String {
 /// the part of it the view is showing, both decided when the menu opens — the
 /// pointer moves afterwards, the picture and the rows do not.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-struct ImageTarget {
+pub(crate) struct ImageTarget {
     image_id: u32,
     /// The source rectangle on screen, in image pixels.
     visible: (u32, u32, u32, u32),
@@ -395,33 +395,6 @@ fn picture_png(
     };
     let png = crate::img::encode_png(w, h, &px).ok_or(IMAGE_UNDECODED)?;
     Ok((w, h, png))
-}
-
-/// A context menu open at the pointer (`M-V`): which rows it lists, what it
-/// hangs from, and what it was opened **on**. The rows are [`chrome::Item`]s, so
-/// the grid's, a card's and a tab's menu are the same struct with a different
-/// list — nothing here knows which menu it is.
-struct MenuState {
-    /// Where it was opened, in window px: the box hangs from here.
-    at: (f64, f64),
-    /// The rows, in the order they are drawn and hit. Built per click: the two
-    /// picture rows exist only where there is a picture (`B100`).
-    items: Vec<crate::chrome::Item>,
-    /// Whether the box hangs from a cell or from the pointer itself.
-    anchor: crate::chrome::Anchor,
-    /// The card or tab it acts on (the grid's menu, and the bar's strip, have no
-    /// subject).
-    subject: Option<usize>,
-    /// The `OSC 8` target under the pointer when it opened, if any.
-    link: Option<String>,
-    /// The picture under the pointer when it opened, if any.
-    image: Option<ImageTarget>,
-    /// `B102`: the query the selection gave, when it fits a search.
-    search: Option<String>,
-    /// Which rows were usable, decided once: they belong to the click.
-    enabled: Vec<bool>,
-    /// The row the pointer is on, for the highlight.
-    hover: Option<usize>,
 }
 
 /// What a new tab is opened with. The defaults are the tab the user asked for:
@@ -863,8 +836,6 @@ pub struct App {
     /// a stray `CSI < … m`.
     press_ours: bool,
     clip: Clip,
-    /// The grid's context menu (`M-V`), when it is open.
-    menu_open: Option<MenuState>,
     /// Wakes the loop when pty data arrives (the child is born after the
     /// window, when the grid is already the final one).
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -979,7 +950,6 @@ impl App {
             held: None,
             press_ours: false,
             clip: Clip::new(),
-            menu_open: None,
             wake: None,
             spawned: false,
             cfg_mtime,
@@ -1309,10 +1279,8 @@ impl App {
     /// The pointer is on the open menu's box but not on one of its rows (`B82`):
     /// the gutter above, between and below them.
     fn menu_holds_pointer(&self) -> bool {
-        let Some(menu) = self.menu_layout() else {
-            return false;
-        };
-        menu.holds(self.chrome_metrics(), self.cursor_px.0, self.cursor_px.1)
+        self.chrome
+            .menu_holds_pointer(self.chrome_metrics(), self.cursor_px)
     }
 
     /// The chrome of this frame as the pointer sees it (`M-Q`).
@@ -1412,7 +1380,7 @@ impl App {
             .iter()
             .map(|i| self.item_usable(*i, subject, link.is_some()))
             .collect();
-        self.menu_open = Some(MenuState {
+        self.chrome.set_menu(MenuState {
             at: self.cursor_px,
             items,
             anchor,
@@ -1475,7 +1443,7 @@ impl App {
     }
 
     fn close_menu(&mut self) {
-        if self.menu_open.take().is_some() {
+        if self.chrome.close_menu() {
             self.redraw();
         }
     }
@@ -1485,7 +1453,7 @@ impl App {
     /// acts on, which the item knows nothing about.
     fn menu_action(&mut self, i: usize) {
         use crate::chrome::Item;
-        let Some(state) = self.menu_open.take() else {
+        let Some(state) = self.chrome.take_menu() else {
             return;
         };
         let Some(item) = state.items.get(i).copied() else {
@@ -1555,7 +1523,7 @@ impl App {
     /// the hand, `Escape` closes. Anything else closes it and goes on its way
     /// (the child keeps its keyboard).
     fn menu_key(&mut self, k: &KeyIn<'_>) -> bool {
-        let Some(state) = self.menu_open.as_mut() else {
+        let Some(state) = self.chrome.menu_mut() else {
             return false;
         };
         let usable: Vec<usize> = (0..state.enabled.len())
@@ -1603,19 +1571,12 @@ impl App {
 
     /// What the renderer needs to draw the open menu (`M-V`).
     fn menu_view(&self) -> Option<crate::render::MenuView> {
-        let state = self.menu_open.as_ref()?;
-        Some(crate::render::MenuView {
-            layout: self.menu_layout()?,
-            enabled: state.enabled.clone(),
-            hover: state.hover,
-        })
+        self.chrome.menu_view(self.chrome_metrics())
     }
 
     /// The chrome layout of the open menu (built from the pointer each time).
     fn menu_layout(&self) -> Option<crate::chrome::Menu> {
-        self.menu_open
-            .as_ref()
-            .map(|m| crate::chrome::Menu::build(self.chrome_metrics(), &m.items, m.anchor, m.at))
+        self.chrome.menu_layout(self.chrome_metrics())
     }
 
     /// The pointer is on the sidebar column (`B42`).
@@ -2016,7 +1977,7 @@ impl App {
         // the context menu takes Escape, the arrows, Enter and Space, and any
         // other key closes it (`M-V`) — a menu that swallows the keyboard is a
         // dialog, and this is not one
-        if self.menu_open.is_some() && self.menu_key(k) {
+        if self.chrome.menu().is_some() && self.menu_key(k) {
             return true;
         }
         // The shortcut table (`M-H`): one lookup, no `match` on the key here. A
@@ -2111,22 +2072,8 @@ impl App {
         // nothing while it stands on the box's gutter or on a row that cannot be
         // used, and whatever the arrows picked when it is outside the box
         let in_box = matches!(now, crate::chrome::Hit::Menu) && self.menu_holds_pointer();
-        let lit = match self
-            .menu_open
-            .as_ref()
-            .map(|state| menu_hover(now, in_box, &state.enabled))
-        {
-            None | Some(MenuLit::Keep) => None,
-            Some(MenuLit::Nothing) => Some(None),
-            Some(MenuLit::Row(i)) => Some(Some(i)),
-        };
-        if let Some(lit) = lit {
-            if self.menu_open.as_ref().and_then(|s| s.hover) != lit {
-                if let Some(state) = self.menu_open.as_mut() {
-                    state.hover = lit;
-                }
-                self.ask_frame();
-            }
+        if self.chrome.hover_menu(now, in_box) {
+            self.ask_frame();
         }
         // the divider owns the motion while it is being dragged (`B101`)
         if self.divider_drag {
@@ -3859,9 +3806,9 @@ impl App {
                     // the open context menu (`B64`): which rows, which card or
                     // tab it acts on, and where the box landed in window px —
                     // a probe can check the anchor without reading pixels
-                    "menu": self.menu_open.as_ref().and_then(|state| {
-                        let m = self.menu_layout()?;
+                    "menu": self.chrome.menu().and_then(|state| {
                         let metrics = self.chrome_metrics();
+                        let m = self.chrome.menu_layout(metrics)?;
                         let (pad, side, bar) = (
                             f64::from(metrics.pad),
                             f64::from(metrics.side),
@@ -5912,40 +5859,6 @@ fn escapes_child(btn: u8, shift: bool, alt: bool) -> bool {
     shift || (alt && btn == crate::mouse::LEFT)
 }
 
-/// Does the pointer's answer to "what are you standing on" ask for a frame?
-/// Only a change does, and only a change *onto* the chrome: motion over the
-/// grid is the child's business (it may repaint by itself), and moving within
-/// the same button is the same tint. Pure, so the transition rule is testable
-/// without a window.
-/// What the pointer says about the lit row of the open menu (`B82`).
-#[derive(Debug, PartialEq, Eq)]
-enum MenuLit {
-    /// Leave the field alone: outside the box the answer belongs to the arrow
-    /// keys, and a stray motion must not undo the row `Enter` is about to run.
-    Keep,
-    /// Nothing is lit: the box's own gutter, or a row that cannot be used — the
-    /// screen draws that one dim, so `Enter` falls back to the first usable row.
-    Nothing,
-    /// The row under the pointer.
-    Row(usize),
-}
-
-/// What the pointer's answer does to the lit row of the open menu (`B82`).
-fn menu_hover(now: crate::chrome::Hit, in_box: bool, enabled: &[bool]) -> MenuLit {
-    use crate::chrome::Hit;
-    match now {
-        Hit::MenuRow(i) => {
-            if enabled.get(i).copied().unwrap_or(false) {
-                MenuLit::Row(i)
-            } else {
-                MenuLit::Nothing
-            }
-        },
-        Hit::Menu if in_box => MenuLit::Nothing,
-        _ => MenuLit::Keep,
-    }
-}
-
 impl App {
     /// `B101`: the divider shows the horizontal-resize arrow while the pointer
     /// stands on it and while the resize drag lasts; anywhere else the cursor
@@ -5963,6 +5876,11 @@ impl App {
     }
 }
 
+/// Does the pointer's answer to "what are you standing on" ask for a frame?
+/// Only a change does, and only a change *onto* the chrome: motion over the
+/// grid is the child's business (it may repaint by itself), and moving within
+/// the same button is the same tint. Pure, so the transition rule is testable
+/// without a window.
 fn hover_draws(was: crate::chrome::Hit, now: crate::chrome::Hit) -> bool {
     use crate::chrome::Hit;
     // a menu row is a button too (`B82`): the fill is on the row, so entering,

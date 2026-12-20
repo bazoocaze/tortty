@@ -5,6 +5,62 @@ use std::time::{Duration, Instant};
 
 use crate::render::{Severity, ToastText};
 
+/// A context menu open at the pointer (`M-V`): which rows it lists, what it
+/// hangs from, and what it was opened **on**. The rows are [`chrome::Item`]s, so
+/// the grid's, a card's and a tab's menu are the same struct with a different
+/// list — nothing here knows which menu it is.
+pub(crate) struct MenuState {
+    /// Where it was opened, in window px: the box hangs from here.
+    pub(crate) at: (f64, f64),
+    /// The rows, in the order they are drawn and hit. Built per click: the two
+    /// picture rows exist only where there is a picture (`B100`).
+    pub(crate) items: Vec<crate::chrome::Item>,
+    /// Whether the box hangs from a cell or from the pointer itself.
+    pub(crate) anchor: crate::chrome::Anchor,
+    /// The card or tab it acts on (the grid's menu, and the bar's strip, have no
+    /// subject).
+    pub(crate) subject: Option<usize>,
+    /// The `OSC 8` target under the pointer when it opened, if any.
+    pub(crate) link: Option<String>,
+    /// The picture under the pointer when it opened, if any.
+    pub(crate) image: Option<crate::app::ImageTarget>,
+    /// `B102`: the query the selection gave, when it fits a search.
+    pub(crate) search: Option<String>,
+    /// Which rows were usable, decided once: they belong to the click.
+    pub(crate) enabled: Vec<bool>,
+    /// The row the pointer is on, for the highlight.
+    pub(crate) hover: Option<usize>,
+}
+
+/// What the pointer says about the lit row of the open menu (`B82`).
+#[derive(Debug, PartialEq, Eq)]
+enum MenuLit {
+    /// Leave the field alone: outside the box the answer belongs to the arrow
+    /// keys, and a stray motion must not undo the row `Enter` is about to run.
+    Keep,
+    /// Nothing is lit: the box's own gutter, or a row that cannot be used — the
+    /// screen draws that one dim, so `Enter` falls back to the first usable row.
+    Nothing,
+    /// The row under the pointer.
+    Row(usize),
+}
+
+/// What the pointer's answer does to the lit row of the open menu (`B82`).
+fn menu_hover(now: crate::chrome::Hit, in_box: bool, enabled: &[bool]) -> MenuLit {
+    use crate::chrome::Hit;
+    match now {
+        Hit::MenuRow(i) => {
+            if enabled.get(i).copied().unwrap_or(false) {
+                MenuLit::Row(i)
+            } else {
+                MenuLit::Nothing
+            }
+        },
+        Hit::Menu if in_box => MenuLit::Nothing,
+        _ => MenuLit::Keep,
+    }
+}
+
 struct Toast {
     title: String,
     /// Second level: the line and the key, the path, the text the program sent.
@@ -62,6 +118,8 @@ pub(crate) struct Chrome {
     /// revealer had the same queue: an aviso does not overwrite the one being
     /// read).
     toast_queue: Vec<Toast>,
+    /// The grid's context menu (`M-V`), when it is open.
+    menu: Option<MenuState>,
 }
 
 impl Chrome {
@@ -69,6 +127,7 @@ impl Chrome {
         Chrome {
             toast: None,
             toast_queue: Vec::new(),
+            menu: None,
         }
     }
 
@@ -193,6 +252,64 @@ impl Chrome {
                 })
             })
     }
+
+    pub(crate) fn set_menu(&mut self, state: MenuState) {
+        self.menu = Some(state);
+    }
+
+    pub(crate) fn take_menu(&mut self) -> Option<MenuState> {
+        self.menu.take()
+    }
+
+    pub(crate) fn close_menu(&mut self) -> bool {
+        self.menu.take().is_some()
+    }
+
+    pub(crate) fn hover_menu(&mut self, now: crate::chrome::Hit, in_box: bool) -> bool {
+        let Some(state) = self.menu.as_mut() else {
+            return false;
+        };
+        let lit = match menu_hover(now, in_box, &state.enabled) {
+            MenuLit::Keep => return false,
+            MenuLit::Nothing => None,
+            MenuLit::Row(i) => Some(i),
+        };
+        if state.hover == lit {
+            return false;
+        }
+        state.hover = lit;
+        true
+    }
+
+    pub(crate) fn menu_layout(&self, m: crate::chrome::Metrics) -> Option<crate::chrome::Menu> {
+        self.menu
+            .as_ref()
+            .map(|state| crate::chrome::Menu::build(m, &state.items, state.anchor, state.at))
+    }
+
+    pub(crate) fn menu_view(&self, m: crate::chrome::Metrics) -> Option<crate::render::MenuView> {
+        let state = self.menu.as_ref()?;
+        Some(crate::render::MenuView {
+            layout: self.menu_layout(m)?,
+            enabled: state.enabled.clone(),
+            hover: state.hover,
+        })
+    }
+
+    pub(crate) fn menu_holds_pointer(&self, m: crate::chrome::Metrics, at: (f64, f64)) -> bool {
+        let Some(menu) = self.menu_layout(m) else {
+            return false;
+        };
+        menu.holds(m, at.0, at.1)
+    }
+
+    pub(crate) fn menu(&self) -> Option<&MenuState> {
+        self.menu.as_ref()
+    }
+
+    pub(crate) fn menu_mut(&mut self) -> Option<&mut MenuState> {
+        self.menu.as_mut()
+    }
 }
 
 #[cfg(test)]
@@ -256,6 +373,88 @@ mod tests {
             "the next takes the screen"
         );
         assert_eq!(c.toast_queue_len(), 0);
+    }
+
+    /// `B82`: what the pointer does to the open menu's lit row. A row hands its
+    /// index, a row that cannot be used lights nothing (the screen draws it dim
+    /// and `Enter` must not run it), the box's gutter lights nothing, and outside
+    /// the box the answer is left to the arrow keys.
+    #[test]
+    fn the_menu_lights_a_row_the_pointer_stands_on() {
+        use crate::chrome::Hit;
+        let enabled = [false, true, false, true];
+        assert_eq!(
+            menu_hover(Hit::MenuRow(1), false, &enabled),
+            MenuLit::Row(1)
+        );
+        assert_eq!(
+            menu_hover(Hit::MenuRow(3), false, &enabled),
+            MenuLit::Row(3)
+        );
+        // the row that cannot be used: nothing lit, so `Enter` falls back to the
+        // first usable one instead of running an invisible index
+        assert_eq!(
+            menu_hover(Hit::MenuRow(0), true, &enabled),
+            MenuLit::Nothing
+        );
+        assert_eq!(
+            menu_hover(Hit::MenuRow(2), true, &enabled),
+            MenuLit::Nothing
+        );
+        // the box's own gutter, and the world outside it
+        assert_eq!(menu_hover(Hit::Menu, true, &enabled), MenuLit::Nothing);
+        assert_eq!(menu_hover(Hit::Menu, false, &enabled), MenuLit::Keep);
+        assert_eq!(menu_hover(Hit::Grid, false, &enabled), MenuLit::Keep);
+        // an index the list does not have is not a usable row either
+        assert_eq!(
+            menu_hover(Hit::MenuRow(9), true, &enabled),
+            MenuLit::Nothing
+        );
+    }
+
+    #[test]
+    fn the_menu_take_hands_the_press_state_once() {
+        let mut c = Chrome::new();
+        c.set_menu(MenuState {
+            at: (1.0, 2.0),
+            items: Vec::new(),
+            anchor: crate::chrome::Anchor::Pointer,
+            subject: None,
+            link: None,
+            image: None,
+            search: None,
+            enabled: Vec::new(),
+            hover: None,
+        });
+        assert!(c.menu().is_some());
+        assert!(c.take_menu().is_some(), "the press takes it once");
+        assert!(c.take_menu().is_none(), "and nothing is left behind");
+    }
+
+    #[test]
+    fn the_menu_hover_reports_only_a_changed_row() {
+        use crate::chrome::Hit;
+        let mut c = Chrome::new();
+        c.set_menu(MenuState {
+            at: (0.0, 0.0),
+            items: Vec::new(),
+            anchor: crate::chrome::Anchor::Pointer,
+            subject: None,
+            link: None,
+            image: None,
+            search: None,
+            enabled: vec![false, true, false, true],
+            hover: None,
+        });
+        assert!(!c.hover_menu(Hit::Grid, false), "outside the box keeps it");
+        assert!(c.hover_menu(Hit::MenuRow(1), false));
+        assert_eq!(c.menu().and_then(|s| s.hover), Some(1));
+        assert!(!c.hover_menu(Hit::MenuRow(1), false), "same row, same tint");
+        assert!(c.hover_menu(Hit::MenuRow(0), false));
+        assert_eq!(c.menu().and_then(|s| s.hover), None);
+        assert!(!c.hover_menu(Hit::Menu, true), "nothing was already lit");
+        assert!(c.hover_menu(Hit::MenuRow(3), false));
+        assert_eq!(c.menu().and_then(|s| s.hover), Some(3));
     }
 
     #[test]
