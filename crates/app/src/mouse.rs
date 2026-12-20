@@ -209,6 +209,39 @@ pub fn notches(frac: &mut f32, lines: f32) -> i32 {
     n as i32
 }
 
+/// How many wheel notches this event is worth, in the event's own direction.
+///
+/// A detent — exactly ±1.0, which is what the X11 wheel buttons become — is
+/// one notch, and X11 delivers it twice (press and release, same direction,
+/// ~1 ms apart), so the second half is dropped. A touchpad fraction is
+/// carried in `frac` until it completes a unit of travel: one event is not
+/// one notch (`B40` for the child, `B86` for the scrollback — the last
+/// path without this dedup paid the pair twice).
+pub fn wheel_notches(
+    frac: &mut f32,
+    pair: &mut Option<(std::time::Instant, i8)>,
+    lines: f32,
+) -> i32 {
+    // an exact compare on purpose: winit turns the wheel buttons into
+    // exactly ±1.0 and a touchpad never lands there
+    #[allow(clippy::float_cmp)]
+    let detent = lines.abs() == 1.0;
+    if !detent {
+        return notches(frac, lines);
+    }
+    let dir: i8 = if lines > 0.0 { 1 } else { -1 };
+    let now = std::time::Instant::now();
+    let repeated = pair.is_some_and(|(when, previous)| {
+        previous == dir && now.duration_since(when).as_millis() < 10
+    });
+    *pair = Some((now, dir));
+    if repeated {
+        0
+    } else {
+        i32::from(dir)
+    }
+}
+
 /// Where a drag on the tab bar takes the tab, and where the press point goes
 /// with it: `(destination, travel consumed)`.
 ///
@@ -512,5 +545,27 @@ mod tests {
             encode(ev(BACK, 2, 0), proto(&t)),
             vec![0x1b, b'[', b'M', 160, 35, 33]
         );
+    }
+
+    #[test]
+    fn a_detent_pair_counts_once_and_a_fraction_accumulates() {
+        let mut frac = 0.0;
+        let mut pair = None;
+        assert_eq!(wheel_notches(&mut frac, &mut pair, 1.0), 1);
+        assert_eq!(
+            wheel_notches(&mut frac, &mut pair, 1.0),
+            0,
+            "the twin drops"
+        );
+        let mut frac = 0.0;
+        let mut pair = None;
+        assert_eq!(wheel_notches(&mut frac, &mut pair, -1.0), -1);
+        assert_eq!(wheel_notches(&mut frac, &mut pair, -1.0), 0);
+        // a fraction accumulates until it completes a notch
+        let mut frac = 0.0;
+        let mut pair = None;
+        assert_eq!(wheel_notches(&mut frac, &mut pair, 0.4), 0);
+        assert_eq!(wheel_notches(&mut frac, &mut pair, 0.4), 0);
+        assert_eq!(wheel_notches(&mut frac, &mut pair, 0.4), 1);
     }
 }

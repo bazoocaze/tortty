@@ -190,6 +190,16 @@ pub(crate) struct Chrome {
     /// receives a release it never saw a press for, which lands in its input as
     /// a stray `CSI < … m`.
     press_ours: bool,
+    /// Last wheel turn handled on the bar (instant and direction). X11 sends
+    /// **two** events per notch (press and release), and without this one notch
+    /// switches tab and the second undoes it.
+    bar_wheel: Option<(Instant, i8)>,
+    /// Travel still owed to the bar, in detents: the fraction of a notch a
+    /// touchpad sent that has not become a tab change yet (2026-11-07).
+    bar_frac: f32,
+    /// Travel still owed to the card list, in detents (a touchpad fraction), for
+    /// the same reason as `bar_frac`.
+    card_frac: f32,
 }
 
 impl Chrome {
@@ -211,6 +221,9 @@ impl Chrome {
             hover: crate::chrome::Hit::Grid,
             held: None,
             press_ours: false,
+            bar_wheel: None,
+            bar_frac: 0.0,
+            card_frac: 0.0,
         }
     }
 
@@ -695,6 +708,14 @@ impl Chrome {
 
     pub(crate) fn set_side_cols(&mut self, cols: usize) {
         self.side_cols = cols;
+    }
+
+    pub(crate) fn card_notches(&mut self, lines: f32) -> i32 {
+        crate::mouse::wheel_notches(&mut self.card_frac, &mut self.bar_wheel, lines)
+    }
+
+    pub(crate) fn bar_notches(&mut self, lines: f32) -> i32 {
+        crate::mouse::wheel_notches(&mut self.bar_frac, &mut self.bar_wheel, lines)
     }
 }
 

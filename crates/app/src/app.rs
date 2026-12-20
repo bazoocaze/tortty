@@ -758,16 +758,6 @@ pub struct App {
     last_search: Option<LastSearch>,
     /// The copy-mode state (`B76`), while it lasts. `None` = normal.
     copy: Option<CopyMode>,
-    /// Last wheel turn handled on the bar (instant and direction). X11 sends
-    /// **two** events per notch (press and release), and without this one notch
-    /// switches tab and the second undoes it.
-    bar_wheel: Option<(std::time::Instant, i8)>,
-    /// Travel still owed to the bar, in detents: the fraction of a notch a
-    /// touchpad sent that has not become a tab change yet (2026-11-07).
-    bar_frac: f32,
-    /// Travel still owed to the card list, in detents (a touchpad fraction), for
-    /// the same reason as `bar_frac`.
-    card_frac: f32,
     /// Workspaces and tabs to reopen, read from the state file before the first
     /// tab is born (`M-I`). `None` = open one tab, as always.
     restore: Option<crate::state::Layout>,
@@ -876,9 +866,6 @@ impl App {
             ws_idx: 0,
             consumed: None,
             rename: None,
-            bar_wheel: None,
-            bar_frac: 0.0,
-            card_frac: 0.0,
             restore: None,
             owner: None,
             wheel_pair: None,
@@ -2121,7 +2108,7 @@ impl App {
                 MouseScrollDelta::LineDelta(_, y) => y,
                 MouseScrollDelta::PixelDelta(p) => p.y as f32 / ch,
             };
-            let n = Self::wheel_notches(&mut self.card_frac, &mut self.bar_wheel, lines);
+            let n = self.chrome.card_notches(lines);
             if n == 0 {
                 return;
             }
@@ -2144,7 +2131,7 @@ impl App {
                 MouseScrollDelta::LineDelta(_, y) => y,
                 MouseScrollDelta::PixelDelta(p) => p.y as f32 / ch,
             };
-            let n = Self::wheel_notches(&mut self.bar_frac, &mut self.bar_wheel, lines);
+            let n = self.chrome.bar_notches(lines);
             if n == 0 {
                 return;
             }
@@ -2255,39 +2242,6 @@ impl App {
         }
     }
 
-    /// How many wheel notches this event is worth, in the event's own direction.
-    ///
-    /// A detent — exactly ±1.0, which is what the X11 wheel buttons become — is
-    /// one notch, and X11 delivers it twice (press and release, same direction,
-    /// ~1 ms apart), so the second half is dropped. A touchpad fraction is
-    /// carried in `frac` until it completes a unit of travel: one event is not
-    /// one notch (`B40` for the child, `B86` for the scrollback — the last
-    /// path without this dedup paid the pair twice).
-    fn wheel_notches(
-        frac: &mut f32,
-        pair: &mut Option<(std::time::Instant, i8)>,
-        lines: f32,
-    ) -> i32 {
-        // an exact compare on purpose: winit turns the wheel buttons into
-        // exactly ±1.0 and a touchpad never lands there
-        #[allow(clippy::float_cmp)]
-        let detent = lines.abs() == 1.0;
-        if !detent {
-            return crate::mouse::notches(frac, lines);
-        }
-        let dir: i8 = if lines > 0.0 { 1 } else { -1 };
-        let now = std::time::Instant::now();
-        let repeated = pair.is_some_and(|(when, previous)| {
-            previous == dir && now.duration_since(when).as_millis() < 10
-        });
-        *pair = Some((now, dir));
-        if repeated {
-            0
-        } else {
-            i32::from(dir)
-        }
-    }
-
     /// How many wheel notches this event is worth for a mouse-reporting child,
     /// in the event's own direction.
     ///
@@ -2301,7 +2255,7 @@ impl App {
         } else {
             &mut child_frac.1
         };
-        Self::wheel_notches(frac, &mut self.wheel_pair, lines).abs()
+        crate::mouse::wheel_notches(frac, &mut self.wheel_pair, lines).abs()
     }
 
     /// A press on a sidebar card: switches workspace (`I9`), and the second
