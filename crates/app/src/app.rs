@@ -30,7 +30,7 @@ use crate::render::{Renderer, Severity};
 use crate::search_session::SearchSession;
 use crate::session::{
     card_alert, drop_legacy_default, drop_sel_under_writes, log_sync, log_trace, restore_order,
-    ws_above, ws_below, CloseOut, Mark, Presence, PumpOut, Rename, Session, Tab, WorkspaceOut,
+    ws_above, ws_below, CloseOut, Mark, Presence, PumpOut, Session, Tab, WorkspaceOut,
 };
 
 mod event;
@@ -494,12 +494,7 @@ impl App {
         let total = self.session.ws_count();
         let mut cards = Vec::with_capacity(total);
         for (i, w) in self.session.workspaces().enumerate() {
-            let editing = self
-                .session
-                .rename
-                .as_ref()
-                .filter(|r| r.ws == i)
-                .map(|r| format!("{}|", r.text));
+            let editing = self.session.rename_text(i).map(|t| format!("{t}|"));
             cards.push(crate::render::WsCard {
                 name: editing.unwrap_or_else(|| w.name.to_string()),
                 title: self.shown_title(&w.tabs[w.active]),
@@ -3733,45 +3728,19 @@ impl App {
 
     /// Starts renaming workspace `i` on the card (I8).
     fn start_rename(&mut self, i: usize) {
-        if i >= self.session.ws_count() {
-            return;
+        if self.session.start_rename(i) {
+            self.redraw();
         }
-        let current = if i == self.session.ws_idx {
-            self.session.ws_name.clone()
-        } else {
-            let slot = if i < self.session.ws_idx { i } else { i - 1 };
-            self.session.parked[slot].name.clone()
-        };
-        self.session.rename = Some(Rename {
-            ws: i,
-            text: current,
-            replace: true,
-        });
-        self.redraw();
     }
 
-    /// Applies (or discards) the name being edited. `keep=false` is Esc.
-    fn finish_rename(&mut self, keep: bool) {
-        let Some(Rename { ws: i, text, .. }) = self.session.rename.take() else {
-            return;
-        };
-        if !keep {
+    /// Keyboard during the rename: typing edits, Enter confirms, Esc cancels.
+    /// Returns `true` when the key was consumed (the child does not see it).
+    fn rename_key(&mut self, k: &KeyIn<'_>) -> bool {
+        let out = self.session.rename_key(k);
+        if out.redraw {
             self.redraw();
-            return;
         }
-        // the name goes to the card and to the `dump` header: same rule as the
-        // tab title (control, zero-width, direction) — the field is free typing,
-        // not terminal payload. An empty result is the "never renamed" state,
-        // and it is what clearing the field means (`B43`): the card goes back to
-        // the automatic title instead of refusing the key
-        let new = tortty_core::term::sanitize_title(&text).trim().to_string();
-        if i == self.session.ws_idx {
-            self.session.ws_name = new;
-        } else {
-            let slot = if i < self.session.ws_idx { i } else { i - 1 };
-            self.session.parked[slot].name = new;
-        }
-        self.redraw();
+        out.consumed
     }
 
     fn open_search(&mut self) {
@@ -3818,54 +3787,6 @@ impl App {
         if hit.is_some() {
             self.copy_show();
         }
-    }
-
-    /// Keyboard during the rename: typing edits, Enter confirms, Esc cancels.
-    /// Returns `true` when the key was consumed (the child does not see it).
-    fn rename_key(&mut self, k: &KeyIn<'_>) -> bool {
-        if self.session.rename.is_none() {
-            return false;
-        }
-        match k.named {
-            Some(NamedKey::Enter) => self.finish_rename(true),
-            Some(NamedKey::Escape) => self.finish_rename(false),
-            Some(NamedKey::Backspace) => {
-                if let Some(r) = self.session.rename.as_mut() {
-                    if r.replace {
-                        r.text.clear();
-                        r.replace = false;
-                    } else {
-                        r.text.pop();
-                    }
-                }
-                self.redraw();
-            },
-            None => {
-                let Some(s) = k.character else {
-                    return true;
-                };
-                // a key that only produces something invisible (or control)
-                // does not enter the field: the name being edited is drawn on the
-                // card as it is
-                let clean = tortty_core::term::sanitize_title(s);
-                if clean.is_empty() {
-                    return true;
-                }
-                if let Some(r) = self.session.rename.as_mut() {
-                    if r.replace {
-                        r.text.clear();
-                        r.replace = false;
-                    }
-                    // only what fits on the card; the rest would be invisible
-                    if r.text.chars().count() + clean.chars().count() <= 40 {
-                        r.text.push_str(&clean);
-                    }
-                }
-                self.redraw();
-            },
-            _ => {},
-        }
-        true
     }
 
     fn select_workspace(&mut self, i: usize) {
