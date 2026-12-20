@@ -120,6 +120,9 @@ per category, in order).
   the before and after number in the same commit.
 - Every sequence implemented in the parser lands with a test in `tortty-core`
   (`#[test]` table at the end of the module, test name = what it guarantees).
+- Task files go in `tasks/TASK-<slug>.md` (gitignored).
+- Task files catalog: `tasks/CATALOG.md`.
+- Done tasks: `tasks/DONE-TASK-<slug>.md` (gitignored). Remove from the catalog.
 
 ## Text style
 
