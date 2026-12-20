@@ -27,7 +27,7 @@ use crate::platform;
 use crate::prof;
 use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
-use crate::search_session::{LastSearch, SearchSession};
+use crate::search_session::SearchSession;
 
 mod event;
 
@@ -754,8 +754,9 @@ pub struct App {
     /// The scrollback search (`M-D`): the bar while it is open and the last
     /// search confirmed with `Enter`.
     search_session: SearchSession,
-    /// The copy-mode state (`B76`), while it lasts. `None` = normal.
-    copy: Option<CopyMode>,
+    /// The copy-mode component (`B76`): the cursor, the anchor, the whole-line
+    /// shape, the search `n`/`N` walk and whether the mode is on.
+    copy_mode: CopyMode,
     /// Workspaces and tabs to reopen, read from the state file before the first
     /// tab is born (`M-I`). `None` = open one tab, as always.
     restore: Option<crate::state::Layout>,
@@ -848,7 +849,7 @@ impl App {
             .map(|seg| std::time::Instant::now() + std::time::Duration::from_secs(seg));
         App {
             search_session: SearchSession::new(),
-            copy: None,
+            copy_mode: CopyMode::new(),
             opts,
             focused: true,
             attention_asked: false,
@@ -1525,8 +1526,8 @@ impl App {
         let t = &self.tabs[self.active];
         let m = self.chrome_metrics();
         let shape = self.cursor_shape();
-        match self.copy.as_ref() {
-            Some(mode) => Cursor::at(m, &mode.cursor, t.term.scrolled as usize, t.view_off, shape),
+        match self.copy_mode.cursor() {
+            Some(cur) => Cursor::at(m, cur, t.term.scrolled as usize, t.view_off, shape),
             // scrolled back into the history the program's cell is not where
             // it writes: the cursor has no place on screen
             None if t.view_off > 0 => None,
@@ -1841,7 +1842,7 @@ impl App {
         // `B76`: in copy-mode what is left of the keyboard belongs to the mode
         // — the chords are gone, and even a key the mode ignores must not
         // reach the child (the mode is modal, that is its point)
-        if self.copy.is_some() {
+        if self.copy_mode.active() {
             return self.copy_mode_key(k);
         }
         // a real key returns to live; a bare modifier does not (otherwise the
@@ -2182,7 +2183,7 @@ impl App {
         // is looking at (measured 2026-11-27), so scrolling it would move a view
         // that shows nothing; the horizontal wheel has no pager meaning and
         // drops. Copy-mode is excepted: its wheel walks the history on purpose.
-        if self.copy.is_none() && self.tabs[self.active].term.in_alt_screen() {
+        if !self.copy_mode.active() && self.tabs[self.active].term.in_alt_screen() {
             let ch = self.renderer.as_ref().map_or(19.0, |r| r.fonts.ch);
             let vy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => y,
@@ -2699,7 +2700,7 @@ impl App {
         // would stand over a scroll that goes nowhere (the alt screen's lines
         // never enter it either). Copy-mode is excepted: its wheel walks the
         // history on purpose.
-        if t.term.in_alt_screen() && self.copy.is_none() {
+        if t.term.in_alt_screen() && !self.copy_mode.active() {
             return None;
         }
         crate::chrome::Scrollbar::new(t.term.scrollback.len(), t.term.rows, t.view_off)
@@ -3025,7 +3026,7 @@ impl App {
     /// (the same rule tmux follows).
     fn blink(&self) -> crate::render::Blink {
         let phase = self.blink_phase;
-        if self.copy.is_some() {
+        if self.copy_mode.active() {
             return crate::render::Blink {
                 phase,
                 cursor: phase,
@@ -3051,7 +3052,7 @@ impl App {
     /// Is anything blinking on screen (cursor or text with SGR 5)? Only in that
     /// case does the loop need to wake up in the middle of the period.
     fn blink_active(&self) -> bool {
-        self.copy.is_some()
+        self.copy_mode.active()
             || (self.cursor_blinks() && self.tabs[self.active].term.cursor_visible)
             || self.has_text_piscando()
     }
@@ -3332,7 +3333,7 @@ impl App {
             cards_off: self.chrome.card_off(),
             divider_hover: self.chrome.divider_lit(),
             links: self.mods.control_key(),
-            copy: self.copy.is_some(),
+            copy: self.copy_mode.active(),
             search: search.as_ref(),
             menu: menu.as_ref(),
         };
@@ -4384,7 +4385,7 @@ impl App {
         let out = {
             let t = &self.tabs[self.active];
             self.search_session
-                .search_key(k, &t.term, t.id, self.copy.is_some())
+                .search_key(k, &t.term, t.id, self.copy_mode.active())
         };
         if let Some(off) = out.view_off {
             self.tabs[self.active].view_off = off;
@@ -4407,21 +4408,7 @@ impl App {
     ) {
         let t = &self.tabs[self.active];
         let (tab, gen) = (t.id, t.term.abs_gen);
-        if let Some(mode) = self.copy.as_mut() {
-            // A query with no match replaces the mode's old search: `n` must
-            // not walk hits of a query that was confirmed and then abandoned.
-            // An empty query was never confirmed, so the mode keeps its own.
-            if !s.query.is_empty() {
-                mode.search = Some(LastSearch::of(tab, gen, s));
-            }
-            if let Some(hit) = hit {
-                mode.cursor = Anchor {
-                    line: hit.line,
-                    col: hit.col,
-                    gen,
-                };
-            }
-        }
+        self.copy_mode.landed(tab, gen, s, hit);
         if hit.is_some() {
             self.copy_show();
         }
@@ -4725,22 +4712,13 @@ impl App {
 
     /// `B76`: the chord toggles — a second press leaves, like `q` does.
     fn enter_copy_mode(&mut self) {
-        if self.copy.take().is_some() {
-            // the take left `copy_exit`'s guard false: the mode's own
-            // selection and the frame request are ended by hand
-            self.tabs[self.active].sel = None;
-            self.ask_frame();
+        if self.copy_mode.active() {
+            self.copy_exit();
             return;
         }
         let t = &self.tabs[self.active];
-        let cursor = t.term.anchor_at(t.view_off, 0, 0);
         let search = self.search_session.take_for_mode(t.id, t.term.abs_gen);
-        self.copy = Some(CopyMode {
-            cursor,
-            anchor: None,
-            lines: false,
-            search,
-        });
+        self.copy_mode.enter(&t.term, t.view_off, search);
         // the mouse selection and the mode's do not mix: the mode owns `sel`
         self.tabs[self.active].sel = None;
         self.copy_show();
@@ -4750,11 +4728,16 @@ impl App {
     }
 
     fn copy_exit(&mut self) {
-        if self.copy.is_some() {
-            self.copy = None;
-            self.tabs[self.active].sel = None;
-            self.ask_frame();
+        if self.copy_mode.exit() {
+            self.copy_left();
         }
+    }
+
+    /// The mode left: the selection it was drawing goes with it and the frame
+    /// is asked for.
+    fn copy_left(&mut self) {
+        self.tabs[self.active].sel = None;
+        self.ask_frame();
     }
 
     /// The mode draws with the selection's ink: the span from the anchor to
@@ -4762,172 +4745,41 @@ impl App {
     /// drawn before the first `Space`: the cursor is the indicator then, and
     /// it blinks.
     fn copy_show(&mut self) {
-        let t = &self.tabs[self.active];
-        let (cols, gen) = (t.term.cols, t.term.abs_gen);
-        if let Some(mode) = &self.copy {
-            let mut cur = mode.cursor;
-            cur.gen = gen;
-            self.tabs[self.active].sel = mode.selection(&cur, cols);
+        let (cols, gen) = {
+            let t = &self.tabs[self.active];
+            (t.term.cols, t.term.abs_gen)
+        };
+        if self.copy_mode.active() {
+            let sel = self.copy_mode.draw(cols, gen);
+            self.tabs[self.active].sel = sel;
         }
         self.ask_frame();
-    }
-
-    /// Moves the cursor; the view follows at the edges (the pager's habit).
-    fn copy_move(&mut self, dl: i64, dc: i64) {
-        {
-            let Some(mode) = &mut self.copy else {
-                return;
-            };
-            let t = &mut self.tabs[self.active];
-            #[allow(clippy::cast_sign_loss)] // rows/cols are small
-            let rows = t.term.rows as i64;
-            let last = t.term.scrolled as i64 + rows - 1;
-            mode.cursor.line = (mode.cursor.line + dl).clamp(t.term.abs_first(), last);
-            mode.cursor.col = (mode.cursor.col as i64 + dc)
-                .clamp(0, t.term.cols as i64 - 1)
-                .max(0) as usize;
-            mode.cursor.gen = t.term.abs_gen;
-            let mut off = t.view_off as i64;
-            let row = mode.cursor.line - t.term.scrolled as i64 + off;
-            if row < 0 {
-                off += -row;
-            } else if row >= rows {
-                off -= row - (rows - 1);
-            }
-            t.view_off = off.clamp(0, t.term.scrollback.len() as i64) as usize;
-        }
-        self.copy_show();
-    }
-
-    /// Space: the anchor sits where the cursor is; again and it is gone.
-    fn copy_anchor(&mut self) {
-        let Some(mode) = &mut self.copy else {
-            return;
-        };
-        let gen = self.tabs[self.active].term.abs_gen;
-        mode.anchor = match mode.anchor {
-            Some(_) => None,
-            None => Some(Anchor {
-                line: mode.cursor.line,
-                col: mode.cursor.col,
-                gen,
-            }),
-        };
-        self.copy_show();
-    }
-
-    /// `y`: the mode's span on the clipboard (`CLIPBOARD` and `PRIMARY`, as the
-    /// mouse copy does); copying leaves the mode.
-    fn copy_yank(&mut self) {
-        let t = &self.tabs[self.active];
-        let (cols, gen) = (t.term.cols, t.term.abs_gen);
-        let span = self
-            .copy
-            .as_ref()
-            .and_then(|mode| {
-                let mut cur = mode.cursor;
-                cur.gen = gen;
-                mode.span(&cur, cols)
-            })
-            .and_then(|span| t.term.span_text(&span));
-        if let Some(txt) = span {
-            if !txt.is_empty() {
-                self.copy_asked(&txt, "Copy");
-            }
-        }
-        self.copy_exit();
-    }
-
-    /// `n`/`N`: the next/previous match of the last search becomes the cursor
-    /// (and the view, like the bar's `Enter`). The chosen search belongs to
-    /// this tab at this `abs_gen`: the mode's own one is dropped when the tab
-    /// or the generation changed, and the fallback is the last one confirmed
-    /// with `Enter` in here.
-    fn copy_search(&mut self, back: bool) {
-        let t = &self.tabs[self.active];
-        let own = self.copy.as_ref().and_then(|m| m.search.as_ref());
-        let walked = self.search_session.walk(own, t.id, &t.term, back);
-        let Some((stamped, hit)) = walked else {
-            return;
-        };
-        let Some(mode) = self.copy.as_mut() else {
-            return;
-        };
-        let gen = t.term.abs_gen;
-        mode.search = Some(stamped);
-        if let Some(h) = hit {
-            let t = &mut self.tabs[self.active];
-            if let Some(mode) = &mut self.copy {
-                mode.cursor = Anchor {
-                    line: h.line,
-                    col: h.col,
-                    gen,
-                };
-            }
-            let off = (t.term.scrolled as i64 - h.line).clamp(0, t.term.scrollback.len() as i64);
-            #[allow(clippy::cast_sign_loss)]
-            let off = off as usize;
-            t.view_off = off;
-        }
-        self.copy_show();
     }
 
     /// The mode owns the keyboard: every real key is eaten (the child never
     /// sees one while the mode lasts). The chords were already served above;
     /// `/` is the mode's own key to open the search, beside `ctrl+shift+f`.
     fn copy_mode_key(&mut self, k: &KeyIn<'_>) -> bool {
-        use winit::keyboard::NamedKey;
-        let cols = self.tabs[self.active].term.cols as i64;
-        let rows = self.tabs[self.active].term.rows as i64;
-        match k.named {
-            Some(NamedKey::ArrowLeft) => self.copy_move(0, -1),
-            Some(NamedKey::ArrowRight) => self.copy_move(0, 1),
-            Some(NamedKey::ArrowUp) => self.copy_move(-1, 0),
-            Some(NamedKey::ArrowDown) => self.copy_move(1, 0),
-            Some(NamedKey::Home) => self.copy_move(0, -cols),
-            Some(NamedKey::End) => self.copy_move(0, cols),
-            Some(NamedKey::PageUp) => self.copy_move(-(rows - 1), 0),
-            Some(NamedKey::PageDown) => self.copy_move(rows - 1, 0),
-            Some(NamedKey::Escape) => {
-                self.copy_exit();
-            },
-            Some(NamedKey::Space) => {
-                self.copy_anchor();
-            },
-            _ => {
-                let Some(text) = k.text.or(k.character) else {
-                    return true;
-                };
-                for c in text.chars() {
-                    match c {
-                        'h' => self.copy_move(0, -1),
-                        'l' => self.copy_move(0, 1),
-                        'k' => self.copy_move(-1, 0),
-                        'j' => self.copy_move(1, 0),
-                        'v' => {
-                            if let Some(mode) = &mut self.copy {
-                                mode.lines = !mode.lines;
-                            }
-                            self.copy_show();
-                        },
-                        'y' => {
-                            self.copy_yank();
-                            return true;
-                        },
-                        'q' => {
-                            self.copy_exit();
-                            return true;
-                        },
-                        '/' => {
-                            self.open_search();
-                            return true;
-                        },
-                        'n' => self.copy_search(false),
-                        'N' => self.copy_search(true),
-                        _ => {},
-                    }
-                }
-            },
+        let out = {
+            let t = &self.tabs[self.active];
+            self.copy_mode
+                .key(k, &t.term, t.view_off, t.id, &mut self.search_session)
+        };
+        if let Some(off) = out.view_off {
+            self.tabs[self.active].view_off = off;
+        }
+        if let Some(txt) = out.yank {
+            if !txt.is_empty() {
+                self.copy_asked(&txt, "Copy");
+            }
+        }
+        if out.exit {
+            self.copy_left();
+        } else if out.show {
+            self.copy_show();
+        }
+        if out.open_search {
+            self.open_search();
         }
         true
     }
