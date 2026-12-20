@@ -26,6 +26,7 @@ use crate::platform;
 use crate::prof;
 use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
+use crate::search_session::{LastSearch, SearchSession};
 
 mod event;
 
@@ -753,9 +754,8 @@ pub struct App {
     /// the query and the screen shows the matches; `Esc` closes it.
     search: Option<tortty_core::search::Search>,
     /// The last search confirmed with `Enter`, owned by the tab where it was
-    /// confirmed and valid only at the same `abs_gen`. `n`/`N` walk it there
-    /// after the bar is dismissed; other tabs do not use it.
-    last_search: Option<LastSearch>,
+    /// confirmed and valid only at the same `abs_gen`; `n`/`N` walk it there.
+    search_session: SearchSession,
     /// The copy-mode state (`B76`), while it lasts. `None` = normal.
     copy: Option<CopyMode>,
     /// Workspaces and tabs to reopen, read from the state file before the first
@@ -850,7 +850,7 @@ impl App {
             .map(|seg| std::time::Instant::now() + std::time::Duration::from_secs(seg));
         App {
             search: None,
-            last_search: None,
+            search_session: SearchSession::new(),
             copy: None,
             opts,
             focused: true,
@@ -4463,18 +4463,14 @@ impl App {
             let confirm = !s.query.is_empty();
             let hit = if confirm {
                 let t = &self.tabs[self.active];
-                Self::confirm_walk(s, in_copy, back, &t.term)
+                SearchSession::confirm_walk(s, in_copy, back, &t.term)
             } else {
                 None
             };
             let s = s.clone();
             let t = &self.tabs[self.active];
             if confirm {
-                self.last_search = Some(LastSearch {
-                    tab: t.id,
-                    gen: t.term.abs_gen,
-                    search: s.clone(),
-                });
+                self.search_session.remember(t.id, t.term.abs_gen, &s);
             }
             self.show_current(&s);
             Some((s, hit))
@@ -4852,112 +4848,6 @@ impl App {
 
     // ------------------------------------------------------------ copy-mode
 
-    /// Which search the mode keeps when `n` moves it: the open bar first, then
-    /// the mode's own one — if it is still this tab at this `abs_gen` — then
-    /// the last one confirmed with `Enter` here. The bar is the caller's
-    /// `search` while it is open: it holds the freshest query and hits.
-    fn search_for_mode(
-        bar: Option<tortty_core::search::Search>,
-        own: Option<&LastSearch>,
-        tab: u64,
-        gen: u64,
-        last: Option<tortty_core::search::Search>,
-    ) -> Option<tortty_core::search::Search> {
-        if bar.is_some() {
-            return bar;
-        }
-        if let Some(l) = own {
-            if l.tab == tab && l.gen == gen {
-                return Some(l.search.clone());
-            }
-        }
-        last
-    }
-
-    /// Where `Enter` lands the cursor. In copy-mode the walk is real: the hits
-    /// are recomputed first — a resize may have bumped `abs_gen` with the bar
-    /// open, and cached lines name a former world — and `at` is restored to
-    /// the exact hit it stood on (a line can hold two hits, and `run` only
-    /// preserves it by line). Nothing was current: the fresh scan decides,
-    /// and its first hit is current — stepping would skip it. Only a hit that
-    /// still points at content is taken; the fallback is the current hit, and
-    /// only when it is itself alive (`find` names live rows alone today, so
-    /// the guard is what keeps a future cache honest). Outside the mode the
-    /// bar just steps.
-    fn confirm_walk(
-        s: &mut tortty_core::search::Search,
-        in_copy: bool,
-        back: bool,
-        term: &tortty_core::Term,
-    ) -> Option<tortty_core::search::Hit> {
-        if !in_copy {
-            return s.step(back);
-        }
-        let cur = s.current();
-        s.run(term);
-        match cur {
-            None => return s.current(),
-            Some(c) => {
-                if let Some(i) = s
-                    .hits
-                    .iter()
-                    .position(|h| h.line == c.line && h.col == c.col)
-                {
-                    s.at = i;
-                }
-            },
-        }
-        match Self::step_to_alive(s, false, term.abs_gen, term) {
-            Some(h) => Some(h),
-            None => s.current().filter(|h| {
-                term.anchor_alive(&Anchor {
-                    line: h.line,
-                    col: h.col,
-                    gen: term.abs_gen,
-                })
-            }),
-        }
-    }
-
-    /// Steps to the next hit that still points at content. Eviction or an
-    /// alt-screen scroll can retire a cached line without touching `abs_gen`,
-    /// and `step` wraps, so the walk is bounded at one turn of the hits — past
-    /// that, every line the cache names is gone and the answer is `None`.
-    fn step_to_alive(
-        s: &mut tortty_core::search::Search,
-        back: bool,
-        gen: u64,
-        term: &tortty_core::Term,
-    ) -> Option<tortty_core::search::Hit> {
-        for _ in 0..s.hits.len() {
-            s.step(back);
-            let h = s.current()?;
-            let a = Anchor {
-                line: h.line,
-                col: h.col,
-                gen,
-            };
-            if term.anchor_alive(&a) {
-                return Some(h);
-            }
-        }
-        None
-    }
-
-    /// The last search usable at `(tab, gen)`: another tab does not inherit it,
-    /// and a new `abs_gen` discards it.
-    fn last_for_state(last: &mut Option<LastSearch>, tab: u64, gen: u64) -> Option<LastSearch> {
-        let l = last.as_ref()?;
-        if l.tab != tab {
-            return None;
-        }
-        if l.gen != gen {
-            *last = None;
-            return None;
-        }
-        Some(l.clone())
-    }
-
     /// `B76`: the chord toggles — a second press leaves, like `q` does.
     fn enter_copy_mode(&mut self) {
         if self.copy.take().is_some() {
@@ -5082,20 +4972,19 @@ impl App {
     /// or the generation changed, and the fallback is the last one confirmed
     /// with `Enter` in here.
     fn copy_search(&mut self, back: bool) {
-        let tab = self.tabs[self.active].id;
-        let gen = self.tabs[self.active].term.abs_gen;
-        let last = Self::last_for_state(&mut self.last_search, tab, gen).map(|l| l.search);
-        let Some(mode) = &mut self.copy else {
+        let t = &self.tabs[self.active];
+        let own = self.copy.as_ref().and_then(|m| m.search.as_ref());
+        let walked = self
+            .search_session
+            .walk(self.search.clone(), own, t.id, &t.term, back);
+        let Some((stamped, hit)) = walked else {
             return;
         };
-        let Some(mut s) =
-            Self::search_for_mode(self.search.clone(), mode.search.as_ref(), tab, gen, last)
-        else {
+        let Some(mode) = self.copy.as_mut() else {
             return;
         };
-        let hit = Self::step_to_alive(&mut s, back, gen, &self.tabs[self.active].term);
-        self.last_search = Some(LastSearch::of(tab, gen, s.clone()));
-        mode.search = Some(LastSearch::of(tab, gen, s));
+        let gen = t.term.abs_gen;
+        mode.search = Some(stamped);
         if let Some(h) = hit {
             let t = &mut self.tabs[self.active];
             if let Some(mode) = &mut self.copy {
@@ -5106,7 +4995,6 @@ impl App {
                 };
             }
             let off = (t.term.scrolled as i64 - h.line).clamp(0, t.term.scrollback.len() as i64);
-            // clamped above
             #[allow(clippy::cast_sign_loss)]
             let off = off as usize;
             t.view_off = off;
@@ -5242,22 +5130,6 @@ impl App {
         if let Some(w) = self.window.as_ref() {
             w.set_title(&format!("{title} - tortty"));
         }
-    }
-}
-
-/// The one last search of the app, owned by the tab that confirmed it and
-/// discarded when that tab's `abs_gen` changes.
-#[derive(Clone, PartialEq, Eq, Debug)]
-struct LastSearch {
-    tab: u64,
-    gen: u64,
-    search: tortty_core::search::Search,
-}
-
-impl LastSearch {
-    /// The bar's search, stamped with the tab and generation that confirmed it.
-    fn of(tab: u64, gen: u64, search: tortty_core::search::Search) -> LastSearch {
-        LastSearch { tab, gen, search }
     }
 }
 
