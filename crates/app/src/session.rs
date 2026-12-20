@@ -195,7 +195,7 @@ pub struct Tab {
     ///
     /// The origin is its `id`, not its index: the removal that ends a visit moves
     /// every index to the right of it, and a tab closed meanwhile moves the rest.
-    pub(crate) return_to: Option<u64>,
+    return_to: Option<u64>,
     /// Lines scrolled into the history (0 = following the output).
     pub view_off: usize,
     /// Text selection, in absolute anchors.
@@ -563,6 +563,13 @@ pub(crate) struct Session {
     pub(crate) eof: bool,
 }
 
+pub(crate) enum CloseOut {
+    /// Ainda há tab em frente: o App aplica size/título/redraw.
+    Landed,
+    /// A aba era a última do workspace e `drop_empty_workspace` decidiu.
+    Workspace(WorkspaceOut),
+}
+
 impl Session {
     pub(crate) fn new(initial: Tab) -> Session {
         Session {
@@ -667,7 +674,7 @@ impl Session {
         self.workspaces().flat_map(|w| w.tabs.iter())
     }
 
-    pub(crate) fn visit_active(&mut self) {
+    fn visit_active(&mut self) {
         let now = std::time::Instant::now();
         self.tabs[self.active].visited(now);
     }
@@ -815,6 +822,122 @@ impl Session {
         self.ws_idx = front;
         self.put_workspace(front_ws);
         true
+    }
+}
+
+impl Session {
+    pub(crate) fn tabs(&self) -> &[Tab] {
+        &self.tabs
+    }
+
+    pub(crate) fn tabs_mut(&mut self) -> &mut [Tab] {
+        &mut self.tabs
+    }
+
+    pub(crate) fn active(&self) -> usize {
+        self.active
+    }
+
+    pub(crate) fn active_tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub(crate) fn try_active_tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+
+    pub(crate) fn active_tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    pub(crate) fn try_active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.get_mut(self.active)
+    }
+
+    pub(crate) fn tab(&self, i: usize) -> Option<&Tab> {
+        self.tabs.get(i)
+    }
+
+    pub(crate) fn tab_mut(&mut self, i: usize) -> Option<&mut Tab> {
+        self.tabs.get_mut(i)
+    }
+
+    pub(crate) fn add_tab(&mut self, mut tab: Tab, return_to: Option<u64>) -> usize {
+        let at = return_to
+            .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+            .map_or(self.tabs.len(), |i| i + 1);
+        tab.return_to = return_to;
+        self.tabs.insert(at, tab);
+        self.active = at;
+        at
+    }
+
+    pub(crate) fn can_select_tab(&self, i: usize) -> bool {
+        i < self.tabs.len() && i != self.active
+    }
+
+    pub(crate) fn select_tab(&mut self, i: usize) {
+        self.active = i;
+        self.visit_active();
+    }
+
+    pub(crate) fn move_tab(&mut self, i: usize, d: usize) {
+        let d = d.min(self.tabs.len() - 1);
+        if i == d || i >= self.tabs.len() {
+            return;
+        }
+        let t = self.tabs.remove(i);
+        self.tabs.insert(d, t);
+        if self.active == i {
+            self.active = d;
+        } else if i < self.active && d >= self.active {
+            self.active -= 1;
+        } else if i > self.active && d <= self.active {
+            self.active += 1;
+        }
+    }
+
+    pub(crate) fn close_tab_at(&mut self, i: usize) -> CloseOut {
+        if let Some(pty) = self.tabs[i].pty.as_mut() {
+            pty.kill();
+        }
+        let return_to = self.tabs[i].return_to;
+        let was_active = i == self.active;
+        // the identity of the tab in front **before** the removal: the view may
+        // land on another one, and landing is a visit (`select_tab`'s rule)
+        let before = self.tabs[self.active].id;
+        // the viewer's temp dies with the tab (`B81`): the file exists exactly
+        // while a tab may still read it
+        if let Some(path) = self.tabs[i].temp.take() {
+            let _ = std::fs::remove_file(path);
+        }
+        self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            // last tab of the workspace: the workspace goes with it (I20), and
+            // only the last workspace closes the app
+            return CloseOut::Workspace(self.drop_empty_workspace());
+        }
+        // Where the eye lands: closing a tab to the left of the active one only
+        // shifts its index, and closing the active one shows its right neighbour
+        // (the index stays) — except for a tab that came from another one, which
+        // hands the view back to its origin. That origin is an `id`, so it still
+        // means the same tab after every index the removal moved. A tab the user
+        // has already looked away from pulls nobody: the view is where they left it.
+        if i < self.active {
+            self.active -= 1;
+        }
+        if was_active {
+            if let Some(j) = return_to.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
+                self.active = j;
+            }
+        }
+        self.active = self.active.min(self.tabs.len() - 1);
+        // only a tab the eye actually landed on is visited: closing a neighbour
+        // of the tab in front must not acknowledge a badge the user never saw
+        if self.tabs[self.active].id != before {
+            self.visit_active();
+        }
+        CloseOut::Landed
     }
 }
 
@@ -1231,5 +1354,67 @@ mod tests {
         assert_eq!(s.ws_idx(), 0);
         assert_eq!(s.ws_name, "b");
         assert!(!s.move_workspace(0, 0));
+    }
+
+    #[test]
+    fn a_new_tab_goes_next_to_its_origin_and_takes_the_front() {
+        let mut s = Session::new(Tab::new(10, 4));
+        let origin = s.tabs[s.active].id;
+        let a = s.add_tab(Tab::new(10, 4), None);
+        assert_eq!(a, 1);
+        let first = s.tabs()[1].id;
+        let b = s.add_tab(Tab::new(10, 4), Some(origin));
+        assert_eq!(b, 1, "born right after its origin, ahead of the first tab");
+        let second = s.tabs()[1].id;
+        assert_ne!(second, first);
+        let ids: Vec<u64> = s.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![origin, second, first]);
+        assert_eq!(s.active(), 1);
+        assert_eq!(s.tabs()[1].return_to, Some(origin));
+        assert_eq!(s.tabs()[2].return_to, None);
+    }
+
+    #[test]
+    fn closing_the_front_tab_lands_on_the_neighbour_or_the_origin() {
+        let mut s = Session::new(Tab::new(10, 4));
+        let a = s.tabs[s.active].id;
+        s.add_tab(Tab::new(10, 4), None);
+        let b = s.tabs[s.active].id;
+        s.add_tab(Tab::new(10, 4), None);
+        let c = s.tabs[s.active].id;
+        s.select_tab(1);
+        assert!(matches!(s.close_tab_at(1), CloseOut::Landed));
+        let ids: Vec<u64> = s.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![a, c]);
+        assert_eq!(s.active(), 1, "the right neighbour takes the place");
+
+        // a visit tab hands the view back to its origin
+        let before = s.tabs().len();
+        s.add_tab(Tab::new(10, 4), Some(a));
+        assert_eq!(s.tabs().len(), before + 1);
+        let visited = s.tabs()[s.active()].id;
+        assert_ne!(visited, b);
+        assert_eq!(s.active(), 1, "the visit opens right after its origin");
+        assert!(matches!(s.close_tab_at(s.active()), CloseOut::Landed));
+        assert_eq!(s.tabs()[s.active()].id, a);
+    }
+
+    #[test]
+    fn closing_the_last_tab_promotes_the_next_workspace_or_ends_the_session() {
+        let mut s = Session::new(Tab::new(10, 4));
+        s.parked = vec![workspace("next")];
+        let next_id = s.parked[0].tabs[0].id;
+        match s.close_tab_at(0) {
+            CloseOut::Workspace(WorkspaceOut::Changed) => {},
+            _ => panic!("a parked workspace takes the slot"),
+        }
+        assert_eq!(s.tabs().len(), 1);
+        assert_eq!(s.tabs()[0].id, next_id);
+        assert!(s.parked.is_empty());
+        match s.close_tab_at(0) {
+            CloseOut::Workspace(WorkspaceOut::Exited) => {},
+            _ => panic!("the last workspace ends the session"),
+        }
+        assert!(s.tabs().is_empty());
     }
 }

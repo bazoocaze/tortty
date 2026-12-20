@@ -249,7 +249,7 @@ impl ApplicationHandler<UserEvent> for App {
                 // looked
                 if focused {
                     let now = std::time::Instant::now();
-                    let active = &mut self.session.tabs[self.session.active];
+                    let active = self.session.active_tab_mut();
                     if active.mark == Mark::UntilVisit {
                         active.mark = Mark::Fading(now + FLASH_DUR);
                     }
@@ -401,15 +401,14 @@ impl ApplicationHandler<UserEvent> for App {
         // exactly that case (B38)
         if let Some(pty) = self
             .session
-            .tabs
-            .get_mut(self.session.active)
+            .try_active_tab_mut()
             .and_then(|t| t.pty.as_mut())
         {
             pty.kill();
         }
         // the viewers' temps die with their tabs — on exit, with the app
         // (B81): the pty children were killed above, nobody reads them now
-        for t in &mut self.session.tabs {
+        for t in self.session.tabs_mut() {
             if let Some(path) = t.temp.take() {
                 let _ = std::fs::remove_file(path);
             }

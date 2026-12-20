@@ -30,7 +30,7 @@ use crate::render::{Renderer, Severity};
 use crate::search_session::SearchSession;
 use crate::session::{
     card_alert, drop_legacy_default, drop_sel_under_writes, log_sync, log_trace, restore_order,
-    ws_above, ws_below, Mark, Presence, PumpOut, Rename, Session, Tab, WorkspaceOut,
+    ws_above, ws_below, CloseOut, Mark, Presence, PumpOut, Rename, Session, Tab, WorkspaceOut,
 };
 
 mod event;
@@ -481,7 +481,7 @@ impl App {
     /// Tab bar height in px (0 with a single tab). The bar only shows up when
     /// there is a choice to make; with one tab it wastes space.
     fn bar_h(&self, ch: f32) -> f32 {
-        if self.session.tabs.len() > 1 {
+        if self.session.tabs().len() > 1 {
             ch
         } else {
             0.0
@@ -1031,8 +1031,7 @@ impl App {
         let (cw, ch, pad) = self.cell_metrics();
         let (cols, rows) = self
             .session
-            .tabs
-            .get(self.session.active)
+            .try_active_tab()
             .map_or((self.opts.cols, self.opts.rows), |t| {
                 (t.term.cols, t.term.rows)
             });
@@ -1918,7 +1917,7 @@ impl App {
             self.chrome
                 .bar_drag(self.cursor_px.0, self.session.tabs.len(), &layout)
         {
-            self.move_tab(from, to);
+            self.session.move_tab(from, to);
             // motion path: a frame is asked for, not drawn (B4, the wheel's trap)
             self.ask_frame();
         }
@@ -1974,24 +1973,6 @@ impl App {
             .reveal_card(self.session.ws_idx(), self.cards_visible());
         self.sync_title();
         self.redraw();
-    }
-
-    /// Reorders (I10): removes from `i` and inserts at `d`; the active one
-    /// follows the tab.
-    fn move_tab(&mut self, i: usize, d: usize) {
-        let d = d.min(self.session.tabs.len() - 1);
-        if i == d || i >= self.session.tabs.len() {
-            return;
-        }
-        let t = self.session.tabs.remove(i);
-        self.session.tabs.insert(d, t);
-        if self.session.active == i {
-            self.session.active = d;
-        } else if i < self.session.active && d >= self.session.active {
-            self.session.active -= 1;
-        } else if i > self.session.active && d <= self.session.active {
-            self.session.active += 1;
-        }
     }
 
     /// Drag: the selection only starts after 3 px (shaking the mouse with the
@@ -3288,7 +3269,7 @@ impl App {
                     .get("tab")
                     .and_then(serde_json::Value::as_u64)
                     .map_or(self.session.active, |n| n as usize);
-                let Some(t) = self.session.tabs.get(tab) else {
+                let Some(t) = self.session.tab(tab) else {
                     return debugsock::err(format!("tab {tab} does not exist"));
                 };
                 let events: Vec<_> = t
@@ -3361,8 +3342,10 @@ impl App {
             wake,
         ) {
             Ok(p) => {
-                self.session.tabs[i].pty = Some(p);
-                self.session.tabs[i].rx = Some(rx);
+                if let Some(t) = self.session.tab_mut(i) {
+                    t.pty = Some(p);
+                    t.rx = Some(rx);
+                }
             },
             Err(e) => {
                 eprintln!("tortty: {e}");
@@ -3381,33 +3364,26 @@ impl App {
         let Some(wake) = self.wake.clone() else {
             return;
         };
-        let (cols, rows) = (
-            self.session.tabs[self.session.active].term.cols,
-            self.session.tabs[self.session.active].term.rows,
-        );
-        let cwd = self.session.tabs[self.session.active].cwd();
-        // the place in the bar follows from the origin: next to it, or the end
-        let at = what
-            .return_to
-            .and_then(|id| self.session.tabs.iter().position(|t| t.id == id))
-            .map_or(self.session.tabs.len(), |i| i + 1);
+        let (cols, rows) = {
+            let t = self.session.active_tab();
+            (t.term.cols, t.term.rows)
+        };
+        let cwd = self.session.active_tab().cwd();
         let mut tab = Tab::new(cols, rows);
         tab.term.scrollback_limit = self.opts.scrollback;
-        tab.term.theme = self.session.tabs[self.session.active].term.theme.clone();
-        tab.return_to = what.return_to;
-        self.session.tabs.insert(at, tab);
-        self.session.active = at;
+        tab.term.theme = self.session.active_tab().term.theme.clone();
+        self.session.add_tab(tab, what.return_to);
         // the bar may have appeared now: the grid of every tab shrinks one row
         if let Some(w) = self.window.as_ref() {
             let s = w.inner_size();
             self.apply_size(s.width, s.height);
         }
-        let (cols, rows) = (
-            self.session.tabs[self.session.active].term.cols,
-            self.session.tabs[self.session.active].term.rows,
-        );
+        let (cols, rows) = {
+            let t = self.session.active_tab();
+            (t.term.cols, t.term.rows)
+        };
         self.spawn_tab(
-            self.session.active,
+            self.session.active(),
             cols,
             rows,
             wake,
@@ -3420,7 +3396,7 @@ impl App {
 
     /// Closes the active tab (I3).
     fn close_tab(&mut self) {
-        self.close_tab_at(self.session.active);
+        self.close_tab_at(self.session.active());
     }
 
     /// Closes a tab (I3): kills the pty and picks the next one. Closing the last
@@ -3428,58 +3404,22 @@ impl App {
     fn close_tab_at(&mut self, i: usize) {
         // the bar's hits and the mode are the tab in front's; this one is
         // going away
-        if i == self.session.active {
+        if i == self.session.active() {
             self.close_search();
             self.copy_exit();
         }
-        if let Some(pty) = self.session.tabs[i].pty.as_mut() {
-            pty.kill();
+        match self.session.close_tab_at(i) {
+            CloseOut::Landed => {
+                if let Some(w) = self.window.as_ref() {
+                    let s = w.inner_size();
+                    self.apply_size(s.width, s.height);
+                }
+                self.sync_title();
+                self.redraw();
+            },
+            CloseOut::Workspace(WorkspaceOut::Changed) => self.after_ws_change(),
+            CloseOut::Workspace(WorkspaceOut::Exited) => self.exiting = true,
         }
-        let return_to = self.session.tabs[i].return_to;
-        let was_active = i == self.session.active;
-        // the identity of the tab in front **before** the removal: the view may
-        // land on another one, and landing is a visit (`select_tab`'s rule)
-        let before = self.session.tabs[self.session.active].id;
-        // the viewer's temp dies with the tab (`B81`): the file exists exactly
-        // while a tab may still read it
-        if let Some(path) = self.session.tabs[i].temp.take() {
-            let _ = std::fs::remove_file(path);
-        }
-        self.session.tabs.remove(i);
-        if self.session.tabs.is_empty() {
-            // last tab of the workspace: the workspace goes with it (I20), and
-            // only the last workspace closes the app
-            self.drop_empty_workspace();
-            return;
-        }
-        // Where the eye lands: closing a tab to the left of the active one only
-        // shifts its index, and closing the active one shows its right neighbour
-        // (the index stays) — except for a tab that came from another one, which
-        // hands the view back to its origin. That origin is an `id`, so it still
-        // means the same tab after every index the removal moved. A tab the user
-        // has already looked away from pulls nobody: the view is where they left it.
-        if i < self.session.active {
-            self.session.active -= 1;
-        }
-        if was_active {
-            if let Some(j) =
-                return_to.and_then(|id| self.session.tabs.iter().position(|t| t.id == id))
-            {
-                self.session.active = j;
-            }
-        }
-        self.session.active = self.session.active.min(self.session.tabs.len() - 1);
-        // only a tab the eye actually landed on is visited: closing a neighbour
-        // of the tab in front must not acknowledge a badge the user never saw
-        if self.session.tabs[self.session.active].id != before {
-            self.visit_active();
-        }
-        if let Some(w) = self.window.as_ref() {
-            let s = w.inner_size();
-            self.apply_size(s.width, s.height);
-        }
-        self.sync_title();
-        self.redraw();
     }
 
     /// Cell size in px (width, height): it goes into the pty `ws_xpixel` and
@@ -3952,14 +3892,6 @@ impl App {
         }
     }
 
-    /// Temporary wrapper until the tab close moves into `Session`.
-    fn drop_empty_workspace(&mut self) {
-        match self.session.drop_empty_workspace() {
-            WorkspaceOut::Exited => self.exiting = true,
-            WorkspaceOut::Changed => self.after_ws_change(),
-        }
-    }
-
     /// After touching workspaces: the bar may appear/disappear (its height
     /// depends on the number of tabs *of this* workspace), so the grid is redone.
     fn after_ws_change(&mut self) {
@@ -4187,23 +4119,15 @@ impl App {
     }
 
     /// Switches tab (Alt+N). Out of range, does nothing.
-    /// The tab in front was visited: the mark echoes once and goes. The content
-    /// is not pushed at the user — a notification is a call to come back, and the
-    /// list (`state`/`notifications` on the socket) is where the text waits.
-    fn visit_active(&mut self) {
-        self.session.visit_active();
-    }
-
     fn select_tab(&mut self, i: usize) {
-        if i >= self.session.tabs.len() || i == self.session.active {
+        if !self.session.can_select_tab(i) {
             return;
         }
         // the bar's hits and the mode are the tab in front's; another tab is
         // out of their world
         self.close_search();
         self.copy_exit();
-        self.session.active = i;
-        self.visit_active();
+        self.session.select_tab(i);
         self.sync_title();
         if let Some(w) = self.window.as_ref() {
             w.request_redraw();
@@ -4236,8 +4160,7 @@ impl App {
         // tab this is the only label there is
         let title = self
             .session
-            .tabs
-            .get(self.session.active)
+            .try_active_tab()
             .map_or_else(String::new, |t| self.shown_title(t));
         if title == self.last_title {
             return;
