@@ -140,8 +140,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.drain();
                 let sync = self
                     .session
-                    .tabs
-                    .get(self.session.active)
+                    .try_active_tab()
                     .is_some_and(|t| t.term.sync_output);
                 self.gate.request(std::time::Instant::now(), sync);
             },
@@ -260,7 +259,7 @@ impl ApplicationHandler<UserEvent> for App {
                     // the hint
                     self.attention_off();
                 }
-                if self.session.tabs[self.session.active].term.focus_report {
+                if self.session.active_tab().term.focus_report {
                     let seq = if focused { "\x1b[I" } else { "\x1b[O" };
                     self.pty_write(seq.as_bytes());
                 }

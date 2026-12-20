@@ -29,8 +29,8 @@ use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
 use crate::search_session::SearchSession;
 use crate::session::{
-    card_alert, drop_legacy_default, restore_order, ws_above, ws_below, CloseOut, DrainOut, Mark,
-    Session, Tab, WorkspaceOut,
+    drop_legacy_default, restore_order, ws_above, ws_below, CloseOut, DrainOut, Mark, Session, Tab,
+    WorkspaceOut,
 };
 
 mod event;
@@ -465,7 +465,7 @@ impl App {
     }
 
     fn pty_write(&mut self, bytes: &[u8]) {
-        let Some(pty) = self.session.tabs[self.session.active].pty.as_mut() else {
+        let Some(pty) = self.session.active_tab_mut().pty.as_mut() else {
             return;
         };
         prof::add_write(bytes.len());
@@ -499,7 +499,7 @@ impl App {
                 name: editing.unwrap_or_else(|| w.name.to_string()),
                 title: self.shown_title(&w.tabs[w.active]),
                 ativa: i == self.session.ws_idx(),
-                alert: card_alert(w.tabs),
+                alert: w.alert(),
                 progress: w.tabs[w.active].term.progress,
                 hover: self.chrome.hover() == crate::chrome::Hit::Card(i),
             });
@@ -543,7 +543,7 @@ impl App {
     fn tick_marks(&mut self) -> Option<std::time::Instant> {
         let now = std::time::Instant::now();
         let mut apagou = false;
-        for t in &mut self.session.tabs {
+        for t in self.session.tabs_mut() {
             if let Mark::Fading(when) = t.mark {
                 if now >= when {
                     t.mark = Mark::None;
@@ -557,7 +557,7 @@ impl App {
             }
         }
         self.session
-            .tabs
+            .tabs()
             .iter()
             .filter_map(|t| match t.mark {
                 Mark::Fading(when) => Some(when),
@@ -569,12 +569,12 @@ impl App {
     /// What the bar shows: number, title and BEL alert of each tab.
     fn tabinfo(&self) -> Vec<crate::render::TabInfo> {
         self.session
-            .tabs
+            .tabs()
             .iter()
             .enumerate()
             .map(|(i, t)| crate::render::TabInfo {
                 title: self.shown_title(t),
-                ativa: i == self.session.active,
+                ativa: i == self.session.active(),
                 progress: t.term.progress,
                 alert: t.alert(),
                 hover: self.chrome.hover() == crate::chrome::Hit::Tab(i),
@@ -620,18 +620,8 @@ impl App {
         let col = ((px - f64::from(pad) - side) / f64::from(cw)).max(0.0) as usize;
         let row = ((py - f64::from(pad) - bar) / f64::from(ch)).max(0.0) as usize;
         (
-            col.min(
-                self.session.tabs[self.session.active]
-                    .term
-                    .cols
-                    .saturating_sub(1),
-            ),
-            row.min(
-                self.session.tabs[self.session.active]
-                    .term
-                    .rows
-                    .saturating_sub(1),
-            ),
+            col.min(self.session.active_tab().term.cols.saturating_sub(1)),
+            row.min(self.session.active_tab().term.rows.saturating_sub(1)),
         )
     }
 
@@ -726,8 +716,7 @@ impl App {
             // it needs the same `Shift` the rest of the grid does
             Hit::Grid | Hit::Scrollbar => {
                 if !self.in_grid(px, py)
-                    || !(self.mods.shift_key()
-                        || self.session.tabs[self.session.active].term.mouse_mode == 0)
+                    || !(self.mods.shift_key() || self.session.active_tab().term.mouse_mode == 0)
                 {
                     return false;
                 }
@@ -776,7 +765,7 @@ impl App {
     /// answer belongs to the click: the pointer moves, and what was under it does
     /// not follow.
     fn image_at(&self, px: f64, py: f64) -> Option<ImageTarget> {
-        let tab = self.session.tabs.get(self.session.active)?;
+        let tab = self.session.try_active_tab()?;
         let (col, row) = self.cell_at(px, py);
         image_target(&tab.term, tab.view_off, col, row)
     }
@@ -812,7 +801,7 @@ impl App {
             | Item::Rename => true,
             // closing the last one closes the window (`I20`): that is a keyboard
             // decision, not one a menu row should make by accident
-            Item::CloseTab => self.session.tabs.len() > 1,
+            Item::CloseTab => self.session.tabs().len() > 1,
             Item::CloseWorkspace => self.session.ws_count() > 1,
             Item::MoveUp => subject.is_some_and(|i| i > 0),
             Item::MoveDown => subject.is_some_and(|i| i + 1 < self.session.ws_count()),
@@ -988,7 +977,7 @@ impl App {
     /// painter has a single path and the owners cannot disagree.
     fn cursor(&self) -> Option<crate::chrome::Cursor> {
         use crate::chrome::Cursor;
-        let t = &self.session.tabs[self.session.active];
+        let t = &self.session.active_tab();
         let m = self.chrome_metrics();
         let shape = self.cursor_shape();
         match self.copy_mode.cursor() {
@@ -1004,7 +993,9 @@ impl App {
     /// while it wants it, and the config's `cursor_shape` otherwise.
     fn cursor_shape(&self) -> crate::chrome::CursorShape {
         use crate::chrome::CursorShape;
-        let asked = self.session.tabs[self.session.active]
+        let asked = self
+            .session
+            .active_tab()
             .term
             .app_cursor_style
             .map(|(shape, _)| shape);
@@ -1083,7 +1074,7 @@ impl App {
     fn anim_tick(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
         let mut changed = false;
         let wake = {
-            let t = &mut self.session.tabs[self.session.active];
+            let t = self.session.active_tab_mut();
             let due = &mut t.anim_due;
             let g = &mut t.term.graphics;
             let live: Vec<u32> = g
@@ -1134,7 +1125,7 @@ impl App {
     /// declared one wins — it is the only one who knows, and a detector reading
     /// over it would be guessing at its expense.
     fn link_at(&self, row: usize, col: usize) -> Option<String> {
-        let tab = &self.session.tabs[self.session.active];
+        let tab = &self.session.active_tab();
         let lines = tab.term.visible_rows(tab.view_off);
         let id = lines.get(row)?.cells.get(col)?.link;
         if let Some(uri) = tab.term.link_uri(id) {
@@ -1193,7 +1184,7 @@ impl App {
     /// (`?1000/1002/1003`); the rest of the mouse is ours (selection).
     fn report_mouse(&mut self, button: u8, pressed: bool, motion: bool) {
         let (pixels, sgr, utf8) = {
-            let t = &self.session.tabs[self.session.active].term;
+            let t = &self.session.active_tab().term;
             (t.mouse_px, t.mouse_sgr, t.mouse_utf8)
         };
         let (px, py) = self.cursor_px;
@@ -1222,7 +1213,7 @@ impl App {
     /// the first grid row; at the ends nothing moves (a key that does something
     /// invisible reads as a key that did nothing).
     fn prompt_jump(&mut self, back: bool) {
-        let t = &self.session.tabs[self.session.active];
+        let t = &self.session.active_tab();
         let top = t.term.scrolled as i64 - t.view_off as i64;
         // walking up looks strictly above the first row in sight; walking down
         // looks from that row on, so the prompt already at the top is not "next"
@@ -1234,10 +1225,10 @@ impl App {
         let off = (t.term.scrolled as i64 - line).clamp(0, max as i64);
         #[allow(clippy::cast_sign_loss)] // clamped to `0..=max` above
         let off = off as usize;
-        if off == self.session.tabs[self.session.active].view_off {
+        if off == self.session.active_tab().view_off {
             return;
         }
-        self.session.tabs[self.session.active].view_off = off;
+        self.session.active_tab_mut().view_off = off;
         self.ask_frame();
     }
 
@@ -1260,14 +1251,14 @@ impl App {
             // consumed by them (that was the `CSI 49;1:3u` leak)
             self.consumed = None;
             return;
-        } else if self.session.tabs[self.session.active].term.kbd_flags & keys::F_EVENT_TYPES == 0 {
+        } else if self.session.active_tab().term.kbd_flags & keys::F_EVENT_TYPES == 0 {
             return;
         }
         let Some(bytes) = keys::encode(
             event,
             self.mods,
-            self.session.tabs[self.session.active].term.app_cursor,
-            self.session.tabs[self.session.active].term.kbd_flags,
+            self.session.active_tab().term.app_cursor,
+            self.session.active_tab().term.kbd_flags,
         ) else {
             return;
         };
@@ -1312,13 +1303,13 @@ impl App {
         }
         // a real key returns to live; a bare modifier does not (otherwise the
         // Shift of Shift+PgUp already reset the view before scrolling)
-        if self.session.tabs[self.session.active].view_off > 0
+        if self.session.active_tab().view_off > 0
             && !matches!(
                 k.named,
                 Some(NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::Super)
             )
         {
-            self.session.tabs[self.session.active].view_off = 0;
+            self.session.active_tab_mut().view_off = 0;
         }
         false
     }
@@ -1326,7 +1317,7 @@ impl App {
     /// What a bound chord does. One arm per action of the table; the args carry
     /// the number for the two families that take one.
     fn run_action(&mut self, action: Action) {
-        let rows = self.session.tabs[self.session.active].term.rows as i64;
+        let rows = self.session.active_tab().term.rows as i64;
         match action {
             Action::Copy => self.copy(),
             Action::Paste => self.paste(),
@@ -1334,10 +1325,10 @@ impl App {
             Action::CloseTab => self.close_tab(),
             Action::NewWorkspace => self.new_workspace(),
             Action::CloseWorkspace => {
-                let i = self.session.ws_idx;
+                let i = self.session.ws_idx();
                 self.close_workspace(i);
             },
-            Action::WsRename => self.start_rename(self.session.ws_idx),
+            Action::WsRename => self.start_rename(self.session.ws_idx()),
             Action::PrevPrompt => self.prompt_jump(true),
             Action::NextPrompt => self.prompt_jump(false),
             Action::OpenConfig => self.open_config(),
@@ -1349,34 +1340,26 @@ impl App {
             Action::ScrollPageDown => self.scroll_view(-(rows - 1)),
             // `Shift+Home` with nothing above does nothing: a key that moves
             // nothing is not a key that jumps
-            Action::ScrollTop
-                if self.session.tabs[self.session.active]
-                    .term
-                    .scrollback
-                    .is_empty() => {},
+            Action::ScrollTop if self.session.active_tab().term.scrollback.is_empty() => {},
             Action::ScrollTop => {
-                self.scroll_view(
-                    self.session.tabs[self.session.active].term.scrollback.len() as i64
-                );
+                self.scroll_view(self.session.active_tab().term.scrollback.len() as i64);
             },
             Action::ScrollBottom => {
-                self.scroll_view(
-                    -(self.session.tabs[self.session.active].term.scrollback.len() as i64),
-                );
+                self.scroll_view(-(self.session.active_tab().term.scrollback.len() as i64));
             },
             Action::Search => self.open_search(),
             Action::SelectTab(n) => self.select_tab(n as usize - 1),
             Action::SelectWorkspace(n) => self.select_workspace(n as usize - 1),
-            Action::WsPrev => self.select_workspace(ws_above(self.session.ws_idx)),
+            Action::WsPrev => self.select_workspace(ws_above(self.session.ws_idx())),
             Action::WsNext => {
-                self.select_workspace(ws_below(self.session.ws_idx, self.session.ws_count()));
+                self.select_workspace(ws_below(self.session.ws_idx(), self.session.ws_count()));
             },
             Action::WsMoveUp => {
-                let i = self.session.ws_idx;
+                let i = self.session.ws_idx();
                 self.move_workspace(i, ws_above(i));
             },
             Action::WsMoveDown => {
-                let i = self.session.ws_idx;
+                let i = self.session.ws_idx();
                 self.move_workspace(i, ws_below(i, self.session.ws_count()));
             },
         }
@@ -1424,13 +1407,11 @@ impl App {
         // for the mouse: the press decided the gesture (`select_input` set
         // `press` and `dragging`, which only it does), the motion only
         // extends it.
-        if self.session.tabs[self.session.active].term.mouse_mode == 0
-            || self.session.tabs[self.session.active].dragging
-        {
+        if self.session.active_tab().term.mouse_mode == 0 || self.session.active_tab().dragging {
             self.drag_select(x, y);
             return;
         }
-        match self.session.tabs[self.session.active].term.mouse_mode {
+        match self.session.active_tab().term.mouse_mode {
             // 1002: motion only with a button held
             2 if self.chrome.held().is_some() => {
                 if let Some(b) = self.chrome.held() {
@@ -1503,8 +1484,7 @@ impl App {
         let escape = escapes_child(btn, self.mods.shift_key(), self.mods.alt_key());
         if btn == crate::mouse::LEFT
             && ((state == ElementState::Pressed && escape && self.chrome.held().is_none())
-                || (state == ElementState::Released
-                    && self.session.tabs[self.session.active].dragging))
+                || (state == ElementState::Released && self.session.active_tab().dragging))
         {
             self.select_input(state, button, hit);
             return;
@@ -1518,7 +1498,7 @@ impl App {
             self.chrome.set_press_ours(true);
             return;
         }
-        if self.session.tabs[self.session.active].term.mouse_mode == 0 {
+        if self.session.active_tab().term.mouse_mode == 0 {
             self.select_input(state, button, hit);
             return;
         }
@@ -1555,7 +1535,7 @@ impl App {
                 }
                 // F19: the app draws live; a click on the history only makes
                 // sense after going back to it
-                self.session.tabs[self.session.active].view_off = 0;
+                self.session.active_tab_mut().view_off = 0;
                 self.chrome.set_held(Some(btn));
                 self.report_mouse(btn, true, false);
             },
@@ -1613,13 +1593,13 @@ impl App {
                 return;
             }
             // up (positive) goes to the previous tab, one notch at a time
-            let len = self.session.tabs.len() as i64;
-            let at = (self.session.active as i64 - i64::from(n)).rem_euclid(len);
+            let len = self.session.tabs().len() as i64;
+            let at = (self.session.active() as i64 - i64::from(n)).rem_euclid(len);
             self.select_tab(at as usize);
             return;
         }
-        if self.session.tabs[self.session.active].term.mouse_mode != 0
-            && self.session.tabs[self.session.active].view_off == 0
+        if self.session.active_tab().term.mouse_mode != 0
+            && self.session.active_tab_mut().view_off == 0
         {
             // The child decides how far one notch goes; what it needs is the
             // *count*, and one event is not one notch: a touchpad delivers
@@ -1664,7 +1644,7 @@ impl App {
         // is looking at (measured 2026-11-27), so scrolling it would move a view
         // that shows nothing; the horizontal wheel has no pager meaning and
         // drops. Copy-mode is excepted: its wheel walks the history on purpose.
-        if !self.copy_mode.active() && self.session.tabs[self.session.active].term.in_alt_screen() {
+        if !self.copy_mode.active() && self.session.active_tab().term.in_alt_screen() {
             let ch = self.renderer.as_ref().map_or(19.0, |r| r.fonts.ch);
             let vy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => y,
@@ -1675,7 +1655,7 @@ impl App {
             // movement still reaches one line of the pager. The
             // mouse-reporting child above keeps 1 press per notch: that is a
             // protocol count (`B40`), not a speed.
-            let t = &mut self.session.tabs[self.session.active];
+            let t = self.session.active_tab_mut();
             t.scroll_frac += crate::mouse::scroll_lines(&mut self.wheel_pair, vy);
             let n = t.scroll_frac.trunc();
             t.scroll_frac -= n;
@@ -1711,10 +1691,10 @@ impl App {
             MouseScrollDelta::LineDelta(_, y) => y,
             MouseScrollDelta::PixelDelta(p) => p.y as f32 / ch,
         };
-        self.session.tabs[self.session.active].scroll_frac +=
+        self.session.active_tab_mut().scroll_frac +=
             crate::mouse::scroll_lines(&mut self.wheel_pair, travel);
-        let n = self.session.tabs[self.session.active].scroll_frac.trunc();
-        self.session.tabs[self.session.active].scroll_frac -= n;
+        let n = self.session.active_tab().scroll_frac.trunc();
+        self.session.active_tab_mut().scroll_frac -= n;
         if n != 0.0 {
             // wheel up (positive delta) goes into the history
             self.scroll_view(n as i64);
@@ -1728,7 +1708,7 @@ impl App {
     /// fraction is carried in `Tab::child_frac` until it completes a detent of
     /// travel (`B40`).
     fn child_wheel(&mut self, lines: f32, vertical: bool) -> i32 {
-        let Tab { child_frac, .. } = &mut self.session.tabs[self.session.active];
+        let Tab { child_frac, .. } = self.session.active_tab_mut();
         let frac = if vertical {
             &mut child_frac.0
         } else {
@@ -1757,8 +1737,8 @@ impl App {
     fn press_tab(&mut self, i: usize) {
         self.chrome.press_tab(i, self.cursor_px.0);
         self.select_tab(i);
-        self.session.tabs[self.session.active].dragging = false;
-        self.session.tabs[self.session.active].press = None;
+        self.session.active_tab_mut().dragging = false;
+        self.session.active_tab_mut().press = None;
         self.redraw();
     }
 
@@ -1822,7 +1802,7 @@ impl App {
                         return;
                     }
                 }
-                let t = &mut self.session.tabs[self.session.active];
+                let t = self.session.active_tab_mut();
                 let at = t.term.anchor_at(t.view_off, row, col);
                 // Alt draws a rectangle from the press (`B5`); a block has no
                 // word and no line, so the click count is not consulted
@@ -1853,12 +1833,9 @@ impl App {
                 // releasing on the bar ends the reorder drag (I10), and on the
                 // sidebar the workspace one (`B49`)
                 self.release_chrome_drags();
-                self.session.tabs[self.session.active].dragging = false;
-                self.session.tabs[self.session.active].press = None;
-                if self.session.tabs[self.session.active]
-                    .sel
-                    .is_some_and(|s| s.a != s.b)
-                {
+                self.session.active_tab_mut().dragging = false;
+                self.session.active_tab_mut().press = None;
+                if self.session.active_tab().sel.is_some_and(|s| s.a != s.b) {
                     // PRIMARY is the X11 convention (the middle button pastes
                     // from there). The CLIPBOARD only enters if
                     // `copy_on_select` says so: for an app that only looks at
@@ -1872,7 +1849,7 @@ impl App {
                         Self::clip_unasked(wrote);
                     }
                 } else {
-                    self.session.tabs[self.session.active].sel = None;
+                    self.session.active_tab_mut().sel = None;
                 }
                 self.redraw();
             },
@@ -1894,7 +1871,7 @@ impl App {
                     _ => {},
                 }
                 // pasting talks to the app, so the view goes back to live
-                self.session.tabs[self.session.active].view_off = 0;
+                self.session.active_tab_mut().view_off = 0;
                 if let Some(txt) = self.clip.primary_text() {
                     self.write_paste(&txt);
                 }
@@ -1910,7 +1887,7 @@ impl App {
         let layout = self.chrome_layout();
         if let Some((from, to)) =
             self.chrome
-                .bar_drag(self.cursor_px.0, self.session.tabs.len(), &layout)
+                .bar_drag(self.cursor_px.0, self.session.tabs().len(), &layout)
         {
             self.session.move_tab(from, to);
             // motion path: a frame is asked for, not drawn (B4, the wheel's trap)
@@ -1973,44 +1950,44 @@ impl App {
     /// Drag: the selection only starts after 3 px (shaking the mouse with the
     /// button held must not paint a cell in reverse).
     fn drag_select(&mut self, x: f64, y: f64) {
-        let Some((anchor, (px, py))) = self.session.tabs[self.session.active].press else {
+        let Some((anchor, (px, py))) = self.session.active_tab().press else {
             return;
         };
-        if !self.session.tabs[self.session.active].dragging
-            || ((x - px).abs() <= 3.0 && (y - py).abs() <= 3.0)
-        {
+        if !self.session.active_tab().dragging || ((x - px).abs() <= 3.0 && (y - py).abs() <= 3.0) {
             return;
         }
         let (col, row) = self.cell_at(x, y);
-        let other = self.session.tabs[self.session.active].term.anchor_at(
-            self.session.tabs[self.session.active].view_off,
-            row,
-            col,
-        );
-        let new = if self.session.tabs[self.session.active].sel_block {
+        let other =
+            self.session
+                .active_tab()
+                .term
+                .anchor_at(self.session.active_tab().view_off, row, col);
+        let new = if self.session.active_tab().sel_block {
             Span::block(anchor, other)
         } else {
             Span::new(anchor, other)
         };
-        if self.session.tabs[self.session.active].sel != Some(new) {
-            self.session.tabs[self.session.active].sel = Some(new);
+        if self.session.active_tab().sel != Some(new) {
+            self.session.active_tab_mut().sel = Some(new);
             // motion path: a frame is asked for, not drawn (B4, the wheel's trap)
             self.ask_frame();
         }
     }
 
     fn selection_text(&self) -> Option<String> {
-        self.session.tabs[self.session.active]
+        self.session
+            .active_tab()
             .sel
-            .and_then(|s| self.session.tabs[self.session.active].term.span_text(&s))
+            .and_then(|s| self.session.active_tab().term.span_text(&s))
     }
 
     /// Ctrl+Shift+C: the selection or, without one, the whole viewport.
     fn copy(&mut self) {
         let txt = self.selection_text().unwrap_or_else(|| {
-            self.session.tabs[self.session.active]
+            self.session
+                .active_tab()
                 .term
-                .view_text(self.session.tabs[self.session.active].view_off)
+                .view_text(self.session.active_tab().view_off)
         });
         if txt.is_empty() {
             return;
@@ -2031,8 +2008,7 @@ impl App {
             .map_or([0, 0, 0], |r| [r.bg.0, r.bg.1, r.bg.2]);
         let out = match self
             .session
-            .tabs
-            .get(self.session.active)
+            .try_active_tab()
             .and_then(|t| t.term.graphics.images().get(&target.image_id))
         {
             Some(img) => picture_png(img, visible_only.then_some(target.visible), bg),
@@ -2074,7 +2050,7 @@ impl App {
         match self.clip.text() {
             Some(txt) => {
                 self.blink_reset();
-                self.session.tabs[self.session.active].view_off = 0;
+                self.session.active_tab_mut().view_off = 0;
                 self.write_paste(&txt);
             },
             // an empty clipboard is not an error; a missing one is, and it is
@@ -2119,15 +2095,13 @@ impl App {
             },
         };
         self.blink_reset();
-        self.session.tabs[self.session.active].view_off = 0;
+        self.session.active_tab_mut().view_off = 0;
         self.write_paste(&txt);
     }
 
     /// Writes the text to the child honoring bracketed paste (`?2004`).
     fn write_paste(&mut self, txt: &str) {
-        let payload = self.session.tabs[self.session.active]
-            .term
-            .paste_payload(txt);
+        let payload = self.session.active_tab().term.paste_payload(txt);
         self.pty_write(&payload);
         self.redraw();
     }
@@ -2136,7 +2110,7 @@ impl App {
     /// `None` is the same `None` the renderer leaves the strip undrawn with, so a
     /// click cannot land on a bar that is not on screen.
     fn scrollbar(&self) -> Option<crate::chrome::Scrollbar> {
-        let t = self.session.tabs.get(self.session.active)?;
+        let t = self.session.try_active_tab()?;
         // B85: on the alt screen the history behind is not the view — the bar
         // would stand over a scroll that goes nowhere (the alt screen's lines
         // never enter it either). Copy-mode is excepted: its wheel walks the
@@ -2155,11 +2129,7 @@ impl App {
             return f64::from(w.inner_size().width);
         }
         let (cw, _, pad) = self.cell_metrics();
-        let cols = self
-            .session
-            .tabs
-            .get(self.session.active)
-            .map_or(0, |t| t.term.cols);
+        let cols = self.session.try_active_tab().map_or(0, |t| t.term.cols);
         f64::from(pad + self.side_w(cw) + cols as f32 * cw)
     }
 
@@ -2173,14 +2143,14 @@ impl App {
         let Some(off) = sb.offset_at(self.chrome_metrics(), py) else {
             return;
         };
-        let cur = self.session.tabs[self.session.active].view_off as i64;
+        let cur = self.session.active_tab().view_off as i64;
         self.scroll_view(off - cur);
     }
 
     fn scroll_view(&mut self, n: i64) {
-        let sb = self.session.tabs[self.session.active].term.scrollback.len() as i64;
-        self.session.tabs[self.session.active].view_off =
-            (self.session.tabs[self.session.active].view_off as i64 + n).clamp(0, sb) as usize;
+        let sb = self.session.active_tab().term.scrollback.len() as i64;
+        self.session.active_tab_mut().view_off =
+            (self.session.active_tab().view_off as i64 + n).clamp(0, sb) as usize;
         // A touchpad delivers up to ~125 wheel events per second, and drawing a
         // frame per event made the app consume slower than X delivers: the
         // queue kept draining after the finger left the pad, which reads as
@@ -2285,7 +2255,9 @@ impl App {
     /// wants it.
     fn cursor_blinks(&self) -> bool {
         self.opts.cfg.cursor_blink
-            && self.session.tabs[self.session.active]
+            && self
+                .session
+                .active_tab()
                 .term
                 .app_cursor_style
                 .is_none_or(|(_, pisca)| pisca)
@@ -2295,7 +2267,7 @@ impl App {
     /// case does the loop need to wake up in the middle of the period.
     fn blink_active(&self) -> bool {
         self.copy_mode.active()
-            || (self.cursor_blinks() && self.session.tabs[self.session.active].term.cursor_visible)
+            || (self.cursor_blinks() && self.session.active_tab().term.cursor_visible)
             || self.has_text_piscando()
     }
 
@@ -2447,20 +2419,17 @@ impl App {
             || (new.font_size_pt - self.opts.font_size_pt).abs() > f32::EPSILON
             || (new.dpi - self.opts.dpi).abs() > f32::EPSILON;
         let log_changed = new.debug_log != self.opts.debug_log;
-        self.session.tabs[self.session.active].term.scrollback_limit = new.scrollback;
-        while self.session.tabs[self.session.active].term.scrollback.len()
-            > self.session.tabs[self.session.active].term.scrollback_limit
+        self.session.active_tab_mut().term.scrollback_limit = new.scrollback;
+        while self.session.active_tab().term.scrollback.len()
+            > self.session.active_tab().term.scrollback_limit
         {
-            self.session.tabs[self.session.active]
-                .term
-                .scrollback
-                .pop_front();
+            self.session.active_tab_mut().term.scrollback.pop_front();
         }
         self.opts.cfg = new.cfg.clone();
         self.opts.scrollback = new.scrollback;
-        self.session.tabs[self.session.active].term.theme = new.cfg.theme();
+        self.session.active_tab_mut().term.theme = new.cfg.theme();
         if let Some(r) = self.renderer.as_mut() {
-            r.apply_theme(&self.session.tabs[self.session.active].term.theme);
+            r.apply_theme(&self.session.active_tab().term.theme);
             r.apply_layout(&new.cfg);
         }
         let _ = text;
@@ -2486,8 +2455,8 @@ impl App {
         // the padding changed: the grid is another one, so ask for the size again
         if let (Some(win), Some(r)) = (self.window.as_ref(), self.renderer.as_ref()) {
             let (cols, rows) = self.grid_from_px(r.config.width, r.config.height);
-            if cols != self.session.tabs[self.session.active].term.cols
-                || rows != self.session.tabs[self.session.active].term.rows
+            if cols != self.session.active_tab().term.cols
+                || rows != self.session.active_tab().term.rows
             {
                 let size = win.inner_size();
                 self.apply_size(size.width, size.height);
@@ -2541,7 +2510,7 @@ impl App {
     fn redraw(&mut self) {
         self.drain();
         self.apply_divider();
-        let ws = if self.session.tabs.is_empty() {
+        let ws = if self.session.tabs().is_empty() {
             0
         } else {
             self.session.ws_count()
@@ -2549,7 +2518,7 @@ impl App {
         self.chrome.clamp_cards(ws, self.cards_visible());
         let blink = self.blink();
         let toast = self.chrome.toast_text();
-        let tabs = if self.session.tabs.len() > 1 {
+        let tabs = if self.session.tabs().len() > 1 {
             Some(self.tabinfo())
         } else {
             None
@@ -2561,16 +2530,16 @@ impl App {
             None
         };
         let search = self.search_session.search_view(
-            &self.session.tabs[self.session.active].term,
-            self.session.tabs[self.session.active].view_off,
+            &self.session.active_tab().term,
+            self.session.active_tab().view_off,
         );
         let menu = self.menu_view();
         let frame = crate::render::Frame {
-            tab: self.session.tabs[self.session.active].id,
+            tab: self.session.active_tab().id,
             metrics: self.chrome_metrics(),
-            term: &self.session.tabs[self.session.active].term,
-            view_off: self.session.tabs[self.session.active].view_off,
-            sel: self.session.tabs[self.session.active].sel,
+            term: &self.session.active_tab().term,
+            view_off: self.session.active_tab().view_off,
+            sel: self.session.active_tab().sel,
             cursor: self.cursor(),
             blink,
             toast: toast.as_ref(),
@@ -2615,7 +2584,7 @@ impl App {
         // skipped frame (occlusion/timeout) must not clear the mark, otherwise
         // the dirty line stays stale on screen forever (A17/G17)
         if drew {
-            self.session.tabs[self.session.active].term.clear_damage();
+            self.session.active_tab_mut().term.clear_damage();
         }
     }
 
@@ -2684,30 +2653,30 @@ impl App {
                     None => (0.0, 0.0),
                 };
                 let at = self.cell_at(self.cursor_px.0, self.cursor_px.1);
-                let sel_json = match self.session.tabs[self.session.active].sel {
+                let sel_json = match self.session.active_tab().sel {
                     Some(s) => serde_json::json!({
                         "a": [s.a.line, s.a.col],
                         "b": [s.b.line, s.b.col],
-                        "scrolled": self.session.tabs[self.session.active].term.scrolled,
+                        "scrolled": self.session.active_tab().term.scrolled,
                     }),
                     None => serde_json::Value::Null,
                 };
                 debugsock::ok(serde_json::json!({
                     "pid": std::process::id(),
-                    "cols": self.session.tabs[self.session.active].term.cols,
-                    "rows": self.session.tabs[self.session.active].term.rows,
-                    "cursor": [self.session.tabs[self.session.active].term.cy, self.session.tabs[self.session.active].term.cx],
-                    "title": self.session.tabs[self.session.active].term.title,
-                    "view_off": self.session.tabs[self.session.active].view_off,
-                    "scrolled": self.session.tabs[self.session.active].term.scrolled,
-                    "scrollback": self.session.tabs[self.session.active].term.scrollback.len(),
-                    "alt": self.session.tabs[self.session.active].term.in_alt_screen(),
-                    "sync": self.session.tabs[self.session.active].term.sync_output,
-                    "mouse_mode": self.session.tabs[self.session.active].term.mouse_mode,
-                    "mouse_sgr": self.session.tabs[self.session.active].term.mouse_sgr,
-                    "mouse_utf8": self.session.tabs[self.session.active].term.mouse_utf8,
-                    "mouse_px": self.session.tabs[self.session.active].term.mouse_px,
-                    "cwd": self.session.tabs[self.session.active].term.cwd,
+                    "cols": self.session.active_tab().term.cols,
+                    "rows": self.session.active_tab().term.rows,
+                    "cursor": [self.session.active_tab().term.cy, self.session.active_tab().term.cx],
+                    "title": self.session.active_tab().term.title,
+                    "view_off": self.session.active_tab().view_off,
+                    "scrolled": self.session.active_tab().term.scrolled,
+                    "scrollback": self.session.active_tab().term.scrollback.len(),
+                    "alt": self.session.active_tab().term.in_alt_screen(),
+                    "sync": self.session.active_tab().term.sync_output,
+                    "mouse_mode": self.session.active_tab().term.mouse_mode,
+                    "mouse_sgr": self.session.active_tab().term.mouse_sgr,
+                    "mouse_utf8": self.session.active_tab().term.mouse_utf8,
+                    "mouse_px": self.session.active_tab().term.mouse_px,
+                    "cwd": self.session.active_tab().term.cwd,
                     "cursor_px": [self.cursor_px.0, self.cursor_px.1],
                     "cell_at": [at.0, at.1],
                     "sel": sel_json,
@@ -2715,7 +2684,7 @@ impl App {
                     "side": self.chrome.side_cols(),
                     "font": match &self.renderer { Some(r) => r.fonts.family.clone(), None => String::new() },
                     "font_px": match &self.renderer { Some(r) => r.fonts.px, None => 0.0 },
-                    "tabs": self.session.tabs.len(),
+                    "tabs": self.session.tabs().len(),
                     // damage (A17/G17): how many lines/cells were rebuilt since
                     // the start. It is the proof that partial drawing works —
                     // without depending on looking at the screen.
@@ -2727,18 +2696,18 @@ impl App {
                     "frames_all": self.renderer.as_ref().map_or(0, |r| r.frames_all),
                     "rows_max": self.renderer.as_ref().map_or(0, |r| r.rows_max),
                     "all_reason": self.renderer.as_ref().map_or("", |r| r.all_reason),
-                    "dirty_all": self.session.tabs[self.session.active].term.dirty_all,
-                    "global_marks": self.session.tabs[self.session.active].term.global_marks,
-                    "global_why": self.session.tabs[self.session.active].term.global_why,
-                    "dirty_rows": self.session.tabs[self.session.active].term.dirty.iter().filter(|d| **d).count(),
+                    "dirty_all": self.session.active_tab().term.dirty_all,
+                    "global_marks": self.session.active_tab().term.global_marks,
+                    "global_why": self.session.active_tab().term.global_why,
+                    "dirty_rows": self.session.active_tab().term.dirty.iter().filter(|d| **d).count(),
                     "rows_built": self.renderer.as_ref().map_or(0, |r| r.rows_built),
                     "cells_built": self.renderer.as_ref().map_or(0, |r| r.cells_built),
                     // kitty images: without this there is no way to check the
                     // placement without looking at the screen
-                    "images": self.session.tabs[self.session.active].term.graphics.images().len(),
+                    "images": self.session.active_tab().term.graphics.images().len(),
                     // `B2`: an animation is a clock, so a probe has to be able to
                     // read which frame is on screen without watching pixels
-                    "anims": self.session.tabs[self.session.active]
+                    "anims": self.session.active_tab()
                         .term
                         .graphics
                         .images()
@@ -2755,8 +2724,8 @@ impl App {
                     // notifications (M-K): what is still unacknowledged, for
                     // probes that cannot watch the toast
                     "notifs": self.session.iter_all().filter(|t| t.alert()).count(),
-                    "notif": if self.session.tabs[self.session.active].alert() {
-                        self.session.tabs[self.session.active].term.last_notification()
+                    "notif": if self.session.active_tab().alert() {
+                        self.session.active_tab().term.last_notification()
                     } else {
                         String::new()
                     },
@@ -2764,7 +2733,7 @@ impl App {
                     // a probe checking the box does not have to read pixels
                     "toast": self.chrome.toast_debug(),
                     "toast_queue": self.chrome.toast_queue_len(),
-                    "placements": self.session.tabs[self.session.active]
+                    "placements": self.session.active_tab()
                         .term
                         .graphics
                         .placements()
@@ -2783,10 +2752,10 @@ impl App {
                             })
                         })
                         .collect::<Vec<_>>(),
-                    "active": self.session.active,
-                    "tab_titles": self.session.tabs.iter().map(|t| self.shown_title(t)).collect::<Vec<_>>(),
+                    "active": self.session.active(),
+                    "tab_titles": self.session.tabs().iter().map(|t| self.shown_title(t)).collect::<Vec<_>>(),
                     "workspaces": self.session.ws_count(),
-                    "ws": self.session.ws_idx,
+                    "ws": self.session.ws_idx(),
                     "ws_names": self.wscards().into_iter().map(|c| c.name).collect::<Vec<_>>(),
                     // sidebar scroll (B42): a probe can drive the wheel and check
                     // the list without looking at the screen
@@ -2795,9 +2764,9 @@ impl App {
                     // badges and card alerts (`B8`): a tab keeps its own, and a
                     // card is any tab of its workspace waiting — both are read
                     // here so a probe can tell the two apart
-                    "tabs_alert": self.session.tabs.iter().map(Tab::alert).collect::<Vec<_>>(),
+                    "tabs_alert": self.session.tabs().iter().map(Tab::alert).collect::<Vec<_>>(),
                     "cards_alert": self.wscards().iter().map(|c| c.alert).collect::<Vec<_>>(),
-                    "tabs_progress": self.session.tabs.iter()
+                    "tabs_progress": self.session.tabs().iter()
                         .map(|t| t.term.progress.map(|p| serde_json::json!([p.state, p.pct])))
                         .collect::<Vec<_>>(),
                     "search": self.search_session.search().map(|s| {
@@ -2831,7 +2800,7 @@ impl App {
                             ],
                         }))
                     }),
-                    "status": self.session.tabs[self.session.active]
+                    "status": self.session.active_tab()
                         .term
                         .status
                         .records()
@@ -2843,7 +2812,7 @@ impl App {
                             r.msg,
                         ]))
                         .collect::<Vec<_>>(),
-                    "marks": self.session.tabs[self.session.active]
+                    "marks": self.session.active_tab()
                         .term
                         .marks
                         .all()
@@ -2869,7 +2838,7 @@ impl App {
                     "dpi": self.opts.dpi,
                     "padding": self.opts.cfg.padding,
                     "advance": cw,
-                    "pin": self.session.tabs[self.session.active].view_off,
+                    "pin": self.session.active_tab().view_off,
                 }))
             },
             "text" => {
@@ -2884,16 +2853,15 @@ impl App {
                     .unwrap_or(40)
                     .clamp(1, 2000) as usize;
                 let lines: Vec<String> = match where_ {
-                    "history" => self.session.tabs[self.session.active]
-                        .term
-                        .history_text(start, count),
-                    "screen" => (start
-                        ..(start + count).min(self.session.tabs[self.session.active].term.rows))
-                        .map(|y| self.session.tabs[self.session.active].term.row_text(y))
+                    "history" => self.session.active_tab().term.history_text(start, count),
+                    "screen" => (start..(start + count).min(self.session.active_tab().term.rows))
+                        .map(|y| self.session.active_tab().term.row_text(y))
                         .collect(),
-                    _ => self.session.tabs[self.session.active]
+                    _ => self
+                        .session
+                        .active_tab()
                         .term
-                        .visible_rows(self.session.tabs[self.session.active].view_off)
+                        .visible_rows(self.session.active_tab().view_off)
                         .iter()
                         .skip(start)
                         .take(count)
@@ -2922,7 +2890,19 @@ impl App {
                         }));
                     }
                 };
-                for (ws, w) in self.session.workspaces().enumerate() {
+                let ws_idx = self.session.ws_idx();
+                if let Some(front) = self.session.workspace(ws_idx) {
+                    for (i, t) in front.tabs.iter().enumerate() {
+                        push(ws_idx, i, t.alert(), t);
+                    }
+                }
+                for ws in 0..self.session.ws_count() {
+                    if ws == ws_idx {
+                        continue;
+                    }
+                    let Some(w) = self.session.workspace(ws) else {
+                        continue;
+                    };
                     for (i, t) in w.tabs.iter().enumerate() {
                         push(ws, i, t.alert(), t);
                     }
@@ -2950,7 +2930,7 @@ impl App {
             // in what it copies
             "sel" => debugsock::ok(serde_json::json!({
                 "text": self.selection_text(),
-                "block": self.session.tabs[self.session.active].sel.is_some_and(|s| s.is_block()),
+                "block": self.session.active_tab().sel.is_some_and(|s| s.is_block()),
             })),
             "resize" => {
                 let cols = req
@@ -2990,9 +2970,9 @@ impl App {
                     other => return debugsock::err(format!("tab op: {other:?}")),
                 }
                 debugsock::ok(serde_json::json!({
-                    "tabs": self.session.tabs.len(),
-                    "active": self.session.active,
-                    "titles": self.session.tabs.iter().map(Tab::title).collect::<Vec<_>>(),
+                    "tabs": self.session.tabs().len(),
+                    "active": self.session.active(),
+                    "titles": self.session.tabs().iter().map(Tab::title).collect::<Vec<_>>(),
                 }))
             },
             "keys" => match req.get("data").and_then(|v| v.as_str()) {
@@ -3014,8 +2994,8 @@ impl App {
                         k.character,
                         k.text,
                         k.mods,
-                        self.session.tabs[self.session.active].term.app_cursor,
-                        self.session.tabs[self.session.active].term.kbd_flags,
+                        self.session.active_tab().term.app_cursor,
+                        self.session.active_tab().term.kbd_flags,
                     )
                     .unwrap_or_default();
                     self.pty_write(&bytes);
@@ -3044,7 +3024,7 @@ impl App {
                 let tab = req
                     .get("tab")
                     .and_then(serde_json::Value::as_u64)
-                    .map_or(self.session.active, |n| n as usize);
+                    .map_or(self.session.active(), |n| n as usize);
                 let Some(t) = self.session.tab(tab) else {
                     return debugsock::err(format!("tab {tab} does not exist"));
                 };
@@ -3064,7 +3044,7 @@ impl App {
                     .collect();
                 debugsock::ok(serde_json::json!({
                     "tab": tab,
-                    "title": self.session.tabs[tab].term.title,
+                    "title": self.session.tabs()[tab].term.title,
                     "events": events,
                 }))
             },
@@ -3093,7 +3073,14 @@ impl App {
     /// The first tab: `--cmd` when given, else the shell from the config.
     fn spawn_shell(&mut self, cols: usize, rows: usize, wake: Arc<dyn Fn() + Send + Sync>) {
         let cmd = self.opts.cmd.clone();
-        self.spawn_tab(self.session.active, cols, rows, wake, None, cmd.as_deref());
+        self.spawn_tab(
+            self.session.active(),
+            cols,
+            rows,
+            wake,
+            None,
+            cmd.as_deref(),
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3442,19 +3429,26 @@ impl App {
             return;
         };
         let (cols, rows) = (
-            self.session.tabs[self.session.active].term.cols,
-            self.session.tabs[self.session.active].term.rows,
+            self.session.active_tab().term.cols,
+            self.session.active_tab().term.rows,
         );
-        let cwd = self.session.tabs[self.session.active].cwd();
+        let cwd = self.session.active_tab().cwd();
         let mut tab = Tab::new(cols, rows);
         tab.term.scrollback_limit = self.opts.scrollback;
         self.session.open_workspace(tab);
         self.after_ws_change();
         let (cols, rows) = (
-            self.session.tabs[self.session.active].term.cols,
-            self.session.tabs[self.session.active].term.rows,
+            self.session.active_tab().term.cols,
+            self.session.active_tab().term.rows,
         );
-        self.spawn_tab(self.session.active, cols, rows, wake, cwd.as_deref(), None);
+        self.spawn_tab(
+            self.session.active(),
+            cols,
+            rows,
+            wake,
+            cwd.as_deref(),
+            None,
+        );
         self.sync_title();
         self.redraw();
     }
@@ -3477,9 +3471,9 @@ impl App {
     }
 
     fn open_search(&mut self) {
-        let t = &self.session.tabs[self.session.active];
+        let t = &self.session.active_tab();
         if let Some(off) = self.search_session.open_search(&t.term) {
-            self.session.tabs[self.session.active].view_off = off;
+            self.session.active_tab_mut().view_off = off;
         }
         self.redraw();
     }
@@ -3491,12 +3485,12 @@ impl App {
 
     fn search_key(&mut self, k: &KeyIn<'_>) -> bool {
         let out = {
-            let t = &self.session.tabs[self.session.active];
+            let t = &self.session.active_tab();
             self.search_session
                 .search_key(k, &t.term, t.id, self.copy_mode.active())
         };
         if let Some(off) = out.view_off {
-            self.session.tabs[self.session.active].view_off = off;
+            self.session.active_tab_mut().view_off = off;
         }
         if let Some((s, hit)) = out.confirmed {
             self.search_landed(s, hit);
@@ -3514,7 +3508,7 @@ impl App {
         s: tortty_core::search::Search,
         hit: Option<tortty_core::search::Hit>,
     ) {
-        let t = &self.session.tabs[self.session.active];
+        let t = &self.session.active_tab();
         let (tab, gen) = (t.id, t.term.abs_gen);
         self.copy_mode.landed(tab, gen, s, hit);
         if hit.is_some() {
@@ -3562,7 +3556,7 @@ impl App {
         // the card of the workspace now in front has to be in sight (`B42`): the
         // keyboard can enter one the column is not showing
         self.chrome
-            .reveal_card(self.session.ws_idx, self.cards_visible());
+            .reveal_card(self.session.ws_idx(), self.cards_visible());
         self.sync_title();
         self.redraw();
     }
@@ -3588,7 +3582,7 @@ impl App {
         };
         let cmd = format!("{editor} {quoted}");
         // the origin is read before the call: `new_tab` makes the new one active
-        let origin = self.session.tabs[self.session.active].id;
+        let origin = self.session.active_tab().id;
         self.new_tab(&NewTab {
             cmd: Some(&cmd),
             return_to: Some(origin),
@@ -3621,14 +3615,14 @@ impl App {
         }
         let cmd = format!("{} {quoted}", pager.cmd);
         // the origin is read before the call: `new_tab` makes the new one active
-        let origin = self.session.tabs[self.session.active].id;
-        let before = self.session.tabs.len();
+        let origin = self.session.active_tab().id;
+        let before = self.session.tabs().len();
         self.new_tab(&NewTab {
             cmd: Some(&cmd),
             return_to: Some(origin),
         });
-        if self.session.tabs.len() > before {
-            self.session.tabs[self.session.active].temp = Some(path);
+        if self.session.tabs().len() > before {
+            self.session.active_tab_mut().temp = Some(path);
         } else {
             // no tab was born (no window yet): the file must not leak either
             let _ = std::fs::remove_file(path);
@@ -3641,9 +3635,7 @@ impl App {
     /// on moves or erases what the user is reading.
     fn view_scrollback(&mut self) {
         let pager = platform::pager();
-        let bytes = self.session.tabs[self.session.active]
-            .term
-            .dump(pager.colours);
+        let bytes = self.session.active_tab().term.dump(pager.colours);
         self.open_in_pager(&bytes, "scrollback");
         // the new tab covers the screen the keys now belong to a pager: the toast
         // is the only thing that says which view this is
@@ -3655,10 +3647,8 @@ impl App {
     /// selection takes. No marks, nothing to name: the toast says so instead
     /// of copying the screen and calling it output.
     fn copy_output(&mut self) {
-        let span = self.session.tabs[self.session.active].term.output_span();
-        let Some(txt) =
-            span.and_then(|s| self.session.tabs[self.session.active].term.span_text(&s))
-        else {
+        let span = self.session.active_tab().term.output_span();
+        let Some(txt) = span.and_then(|s| self.session.active_tab().term.span_text(&s)) else {
             self.toast(
                 "Copy output",
                 "no command output to take (the shell sends no `OSC 133` marks, or the output fell out of the history)",
@@ -3677,14 +3667,12 @@ impl App {
     /// scrollback viewer (`B81`). What is new is only the seed and the chord.
     fn view_output(&mut self) {
         let pager = platform::pager();
-        let bytes = self.session.tabs[self.session.active]
+        let bytes = self
+            .session
+            .active_tab()
             .term
             .output_span()
-            .map(|s| {
-                self.session.tabs[self.session.active]
-                    .term
-                    .dump_span(&s, pager.colours)
-            });
+            .map(|s| self.session.active_tab().term.dump_span(&s, pager.colours));
         let Some(bytes) = bytes else {
             self.toast(
                 "Output viewer",
@@ -3704,11 +3692,11 @@ impl App {
             self.copy_exit();
             return;
         }
-        let t = &self.session.tabs[self.session.active];
+        let t = &self.session.active_tab();
         let search = self.search_session.take_for_mode(t.id, t.term.abs_gen);
         self.copy_mode.enter(&t.term, t.view_off, search);
         // the mouse selection and the mode's do not mix: the mode owns `sel`
-        self.session.tabs[self.session.active].sel = None;
+        self.session.active_tab_mut().sel = None;
         self.copy_show();
         // the mode takes the keyboard away from the child, and the toast is how
         // the owner knows the keys are no longer going where they were
@@ -3724,7 +3712,7 @@ impl App {
     /// The mode left: the selection it was drawing goes with it and the frame
     /// is asked for.
     fn copy_left(&mut self) {
-        self.session.tabs[self.session.active].sel = None;
+        self.session.active_tab_mut().sel = None;
         self.ask_frame();
     }
 
@@ -3734,12 +3722,12 @@ impl App {
     /// it blinks.
     fn copy_show(&mut self) {
         let (cols, gen) = {
-            let t = &self.session.tabs[self.session.active];
+            let t = &self.session.active_tab();
             (t.term.cols, t.term.abs_gen)
         };
         if self.copy_mode.active() {
             let sel = self.copy_mode.draw(cols, gen);
-            self.session.tabs[self.session.active].sel = sel;
+            self.session.active_tab_mut().sel = sel;
         }
         self.ask_frame();
     }
@@ -3749,12 +3737,12 @@ impl App {
     /// `/` is the mode's own key to open the search, beside `ctrl+shift+f`.
     fn copy_mode_key(&mut self, k: &KeyIn<'_>) -> bool {
         let out = {
-            let t = &self.session.tabs[self.session.active];
+            let t = &self.session.active_tab();
             self.copy_mode
                 .key(k, &t.term, t.view_off, t.id, &mut self.search_session)
         };
         if let Some(off) = out.view_off {
-            self.session.tabs[self.session.active].view_off = off;
+            self.session.active_tab_mut().view_off = off;
         }
         if let Some(txt) = out.yank {
             if !txt.is_empty() {
@@ -4144,8 +4132,7 @@ impl App {
     fn log_prologue(&self) {
         let (cols, rows) = self
             .session
-            .tabs
-            .get(self.session.active)
+            .try_active_tab()
             .map_or((0, 0), |t| (t.term.cols, t.term.rows));
         let (cw, ch) = self
             .renderer

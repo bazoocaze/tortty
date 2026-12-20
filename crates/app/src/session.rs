@@ -182,15 +182,15 @@ pub(crate) fn tally(t: &tortty_core::term::SyncTrace) -> String {
 /// The split matters because of F4: with N live tabs at once, each pty keeps
 /// reading; only what is "looking" (scrolling, selection) stays frozen in the
 /// tab that is not active.
-pub struct Tab {
+pub(crate) struct Tab {
     /// Tab identity, monotonic and unique per run. The per-line damage
     /// (A17/G17) stores per-line instances of the `Renderer`, so switching tabs
     /// with the same geometry must not reuse any line — and an index will not
     /// do: closing and opening a tab brings the index back, the identity not.
-    pub id: u64,
-    pub term: Term,
-    pub pty: Option<Pty>,
-    pub rx: Option<Receiver<Vec<u8>>>,
+    pub(crate) id: u64,
+    pub(crate) term: Term,
+    pub(crate) pty: Option<Pty>,
+    pub(crate) rx: Option<Receiver<Vec<u8>>>,
     /// The tab that opened this one, when this one is a visit (the config editor):
     /// closing it hands the view back to that tab instead of to the right
     /// neighbour.
@@ -199,47 +199,47 @@ pub struct Tab {
     /// every index to the right of it, and a tab closed meanwhile moves the rest.
     return_to: Option<u64>,
     /// Lines scrolled into the history (0 = following the output).
-    pub view_off: usize,
+    pub(crate) view_off: usize,
     /// Text selection, in absolute anchors.
-    pub sel: Option<Span>,
+    pub(crate) sel: Option<Span>,
     /// The selection being dragged is a **block** (`B5`): decided by Alt at the
     /// press and kept for the whole drag, because the shape cannot change under
     /// the hand that is drawing it.
-    pub sel_block: bool,
+    pub(crate) sel_block: bool,
     /// Anchor and pixel of the press: the drag only starts after 3 px.
-    pub press: Option<(Anchor, (f64, f64))>,
-    pub dragging: bool,
+    pub(crate) press: Option<(Anchor, (f64, f64))>,
+    pub(crate) dragging: bool,
     /// Last press on the grid and how many clicks it made: 2 selects the word,
     /// 3 the line, 4 starts over.
-    pub click: Option<(Anchor, u8, std::time::Instant)>,
+    pub(crate) click: Option<(Anchor, u8, std::time::Instant)>,
     /// Accumulated row fraction from the wheel (a trackpad sends fractions).
-    pub scroll_frac: f32,
+    pub(crate) scroll_frac: f32,
     /// Travel still owed to a mouse-reporting child, in detents, per axis
     /// (vertical, horizontal): the fraction that did not complete a notch yet
     /// (`B40`). Separate from `scroll_frac` because that one is worth 3 lines a
     /// notch and belongs to our own history.
-    pub child_frac: (f32, f32),
+    pub(crate) child_frac: (f32, f32),
     /// When the `?2026` window currently open was first seen. This is the only
     /// clock the transaction gets: the core counts, the app times.
     sync_at: Option<std::time::Instant>,
     /// BELLs already handled (the `Term` counts them; the app decides what to play).
-    pub bells_seen: u32,
+    pub(crate) bells_seen: u32,
     /// `OSC 9`/`777` already delivered (`M-K`): the toast fired and urgency
     /// went out at drain time. Delivery is not acknowledgement — the badge
     /// lives on `notifs_acked`.
-    pub notifs_seen: u32,
+    pub(crate) notifs_seen: u32,
     /// When each animated image of this tab is due (`B2`). Per tab because the
     /// clock only runs for the tab on screen: a parked animation waits, it does
     /// not jump six frames when you come back.
-    pub anim_due: std::collections::HashMap<u32, std::time::Instant>,
+    pub(crate) anim_due: std::collections::HashMap<u32, std::time::Instant>,
     /// The alert mark of this tab (`M-K`): what the label's bell draws.
-    pub mark: Mark,
+    pub(crate) mark: Mark,
     /// Title requested by OSC 0/2 (empty = derive from the cwd).
-    pub osc_title: String,
+    pub(crate) osc_title: String,
     /// Temp file this tab reads (a viewer tab, `B81`): it dies with the tab —
     /// the pager may keep reading while the tab lives, and nothing owes a file
     /// to `/tmp` after that.
-    pub temp: Option<std::path::PathBuf>,
+    pub(crate) temp: Option<std::path::PathBuf>,
 }
 
 impl Tab {
@@ -450,14 +450,14 @@ pub(crate) fn successor_slot(ws_idx: usize, parked: usize) -> Option<usize> {
 /// card says exactly that (`B8`), read from the marks instead of remembered: a
 /// tab that notified while it was watched echoes for `FLASH_DUR` and never
 /// reaches `UntilVisit`, so "I was looking" does not light the card.
-pub(crate) fn card_alert<'a>(tabs: impl IntoIterator<Item = &'a Tab>) -> bool {
+fn card_alert<'a>(tabs: impl IntoIterator<Item = &'a Tab>) -> bool {
     tabs.into_iter().any(|t| t.mark == Mark::UntilVisit)
 }
 
 /// Where the workspace in front ends up when the one at `from` is moved to
 /// `to` (`B49`): it is only a place in the list, so it follows the removal and
 /// the insertion like any other — unless it is the one being moved.
-pub(crate) fn moved_front(front: usize, from: usize, to: usize) -> usize {
+fn moved_front(front: usize, from: usize, to: usize) -> usize {
     if from == front {
         to
     } else if from < front && to >= front {
@@ -508,13 +508,13 @@ pub(crate) fn drop_legacy_default(name: &str, idx: usize) -> String {
 }
 
 /// Name being edited on the card (I8).
-pub(crate) struct Rename {
+struct Rename {
     /// Logical index of the workspace.
-    pub(crate) ws: usize,
-    pub(crate) text: String,
+    ws: usize,
+    text: String,
     /// The old name is whole in the field and untouched so far: the first key
     /// replaces it, as if the text were selected.
-    pub(crate) replace: bool,
+    replace: bool,
 }
 
 /// A set of tabs with a name of its own (I5).
@@ -522,10 +522,10 @@ pub(crate) struct Rename {
 /// The workspace in front lives in [`App::tabs`]/[`App::active`]; the others
 /// stay whole here (live pty, grid of their own), and switching workspace is a
 /// `mem::swap` of the contents — no copying a term and no killing a process.
-pub(crate) struct Workspace {
-    pub(crate) tabs: Vec<Tab>,
-    pub(crate) active: usize,
-    pub(crate) name: String,
+struct Workspace {
+    tabs: Vec<Tab>,
+    active: usize,
+    name: String,
 }
 
 /// Parks the workspace being left at the logical position it occupied and
@@ -538,13 +538,13 @@ pub(crate) struct Workspace {
 /// Removes the workspace at `from` and inserts it at `to`, carrying the one in
 /// front with it (`B49`). The pure half of the move: it is the whole of it that
 /// can be checked without a window.
-pub(crate) fn reorder(all: &mut Vec<Workspace>, front: &mut usize, from: usize, to: usize) {
+fn reorder(all: &mut Vec<Workspace>, front: &mut usize, from: usize, to: usize) {
     *front = moved_front(*front, from, to);
     let moved = all.remove(from);
     all.insert(to, moved);
 }
 
-pub(crate) fn park_front(parked: &mut Vec<Workspace>, front: Workspace, at: usize) -> usize {
+fn park_front(parked: &mut Vec<Workspace>, front: Workspace, at: usize) -> usize {
     parked.insert(at.min(parked.len()), front);
     parked.len()
 }
@@ -552,17 +552,17 @@ pub(crate) fn park_front(parked: &mut Vec<Workspace>, front: Workspace, at: usiz
 /// The session state: live tabs, the parked workspaces and what the last run
 /// left to restore.
 pub(crate) struct Session {
-    pub(crate) tabs: Vec<Tab>,
-    pub(crate) active: usize,
-    pub(crate) ws_name: String,
+    tabs: Vec<Tab>,
+    active: usize,
+    ws_name: String,
     /// Workspaces not in front, in logical order.
-    pub(crate) parked: Vec<Workspace>,
-    pub(crate) ws_idx: usize,
-    pub(crate) rename: Option<Rename>,
-    pub(crate) restore: Option<crate::state::Layout>,
-    pub(crate) spawned: bool,
-    pub(crate) boot: std::time::Instant,
-    pub(crate) eof: bool,
+    parked: Vec<Workspace>,
+    ws_idx: usize,
+    rename: Option<Rename>,
+    restore: Option<crate::state::Layout>,
+    spawned: bool,
+    boot: std::time::Instant,
+    eof: bool,
 }
 
 /// O que um drain deve ao App: o componente não tem renderer, janela, toast
@@ -617,7 +617,7 @@ impl Session {
     }
 
     /// Wraps the current session to park it.
-    pub(crate) fn take_workspace(&mut self) -> Workspace {
+    fn take_workspace(&mut self) -> Workspace {
         Workspace {
             tabs: std::mem::take(&mut self.tabs),
             active: self.active,
@@ -638,6 +638,12 @@ pub(crate) struct WorkspaceRef<'a> {
     pub(crate) name: &'a str,
     pub(crate) tabs: &'a [Tab],
     pub(crate) active: usize,
+}
+
+impl WorkspaceRef<'_> {
+    pub(crate) fn alert(&self) -> bool {
+        card_alert(self.tabs)
+    }
 }
 
 /// O que a saída de uma aba/workspace pede ao App depois do trabalho estrutural.
@@ -2156,5 +2162,42 @@ mod tests {
         assert_eq!(s.active, 1);
         s.restore_set_ws_idx(2);
         assert_eq!(s.ws_idx, 2);
+    }
+
+    #[test]
+    fn the_layout_and_the_snapshots_are_read_through_the_workspace_views() {
+        let mut s = Session::new(Tab::new(10, 4));
+        s.ws_name = "front".into();
+        s.tabs.push(Tab::new(10, 4));
+        s.active = 1;
+        s.parked = vec![workspace("a"), workspace("b")];
+        s.parked[1].tabs.push(Tab::new(10, 4));
+        s.ws_idx = 1;
+        let views: Vec<(String, usize, usize)> = s
+            .workspaces()
+            .map(|w| (w.name.to_string(), w.active, w.tabs.len()))
+            .collect();
+        assert_eq!(
+            views,
+            vec![
+                ("a".to_string(), 0, 1),
+                ("front".to_string(), 1, 2),
+                ("b".to_string(), 0, 2),
+            ]
+        );
+        for (i, (name, active, len)) in views.into_iter().enumerate() {
+            let w = s.workspace(i).expect("workspace in the logical range");
+            assert_eq!(
+                (w.name, w.active, w.tabs.len()),
+                (name.as_str(), active, len)
+            );
+        }
+        assert!(s.workspace(3).is_none());
+        assert_eq!(s.iter_all().count(), 5);
+        let layout = s.layout();
+        assert_eq!(layout.workspaces.len(), 3);
+        assert_eq!(layout.ws, 1);
+        assert_eq!(layout.tab, 1);
+        assert_eq!(s.snapshots().len(), 5);
     }
 }
