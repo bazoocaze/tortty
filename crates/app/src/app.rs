@@ -750,11 +750,8 @@ pub struct App {
     /// Renaming a workspace on the card (I8). While it is `Some`, the keyboard
     /// belongs to the name — the child does not see the keys.
     rename: Option<Rename>,
-    /// The scrollback search (`M-D`). While it is `Some`, the keyboard belongs to
-    /// the query and the screen shows the matches; `Esc` closes it.
-    search: Option<tortty_core::search::Search>,
-    /// The last search confirmed with `Enter`, owned by the tab where it was
-    /// confirmed and valid only at the same `abs_gen`; `n`/`N` walk it there.
+    /// The scrollback search (`M-D`): the bar while it is open and the last
+    /// search confirmed with `Enter`.
     search_session: SearchSession,
     /// The copy-mode state (`B76`), while it lasts. `None` = normal.
     copy: Option<CopyMode>,
@@ -849,7 +846,6 @@ impl App {
             .quit_after
             .map(|seg| std::time::Instant::now() + std::time::Duration::from_secs(seg));
         App {
-            search: None,
             search_session: SearchSession::new(),
             copy: None,
             opts,
@@ -3316,7 +3312,10 @@ impl App {
         } else {
             None
         };
-        let search = self.search_view();
+        let search = self.search_session.search_view(
+            &self.tabs[self.active].term,
+            self.tabs[self.active].view_off,
+        );
         let menu = self.menu_view();
         let frame = crate::render::Frame {
             tab: self.tabs[self.active].id,
@@ -3572,7 +3571,7 @@ impl App {
                     "tabs_progress": self.tabs.iter()
                         .map(|t| t.term.progress.map(|p| serde_json::json!([p.state, p.pct])))
                         .collect::<Vec<_>>(),
-                    "search": self.search.as_ref().map(|s| {
+                    "search": self.search_session.search().map(|s| {
                         serde_json::json!([s.query, s.at, s.hits.len()])
                     }),
                     // the open context menu (`B64`): which rows, which card or
@@ -4367,193 +4366,69 @@ impl App {
         self.redraw();
     }
 
-    /// Keyboard during the rename: typing edits, Enter confirms, Esc cancels.
-    /// Returns `true` when the key was consumed (the child does not see it).
     /// Opens the search bar over the scrollback (`M-D`). It starts from the
     /// last query, which is what makes `Ctrl+Shift+F` useful the second time.
     fn open_search(&mut self) {
-        let mut s = self.search.take().unwrap_or_default();
-        s.run(&self.tabs[self.active].term);
-        self.show_current(&s);
-        self.search = Some(s);
+        let t = &self.tabs[self.active];
+        if let Some(off) = self.search_session.open_search(&t.term) {
+            self.tabs[self.active].view_off = off;
+        }
         self.redraw();
     }
 
     fn close_search(&mut self) {
-        self.search = None;
+        self.search_session.close_search();
         self.redraw();
     }
 
     /// The keys of the search bar: text goes into the query, `Enter` walks the
     /// matches, `Esc` closes. `true` = the child does not see the key.
     fn search_key(&mut self, k: &KeyIn<'_>) -> bool {
-        if self.search.is_none() {
-            return false;
+        let out = {
+            let t = &self.tabs[self.active];
+            self.search_session
+                .search_key(k, &t.term, t.id, self.copy.is_some())
+        };
+        if let Some(off) = out.view_off {
+            self.tabs[self.active].view_off = off;
         }
-        match k.named {
-            Some(NamedKey::Escape) => {
-                self.close_search();
-                return true;
-            },
-            Some(NamedKey::Enter) => {
-                self.search_enter(k.mods.shift_key());
-                return true;
-            },
-            Some(NamedKey::Backspace) => {
-                let term = &self.tabs[self.active].term;
-                let alive = match self.search.as_mut() {
-                    Some(s) => s.pop(term),
-                    None => false,
+        if let Some((s, hit)) = out.confirmed {
+            self.search_landed(s, hit);
+        }
+        if out.redraw {
+            self.redraw();
+        }
+        out.consumed
+    }
+
+    /// The tail of `Enter`: inside copy-mode the confirmed search becomes the
+    /// mode's own and the cursor joins the hit.
+    fn search_landed(
+        &mut self,
+        s: tortty_core::search::Search,
+        hit: Option<tortty_core::search::Hit>,
+    ) {
+        let t = &self.tabs[self.active];
+        let (tab, gen) = (t.id, t.term.abs_gen);
+        if let Some(mode) = self.copy.as_mut() {
+            if !s.query.is_empty() {
+                mode.search = Some(LastSearch::of(tab, gen, s));
+            }
+            if let Some(hit) = hit {
+                mode.cursor = Anchor {
+                    line: hit.line,
+                    col: hit.col,
+                    gen,
                 };
-                if alive {
-                    self.after_query();
-                } else {
-                    self.close_search();
-                }
-                return true;
-            },
-            // The space bar arrives as a named key, never as text, so the
-            // catch-all below would swallow it and nobody could search for
-            // `error: ` or `foo bar`. Inside the bar it is a character.
-            Some(NamedKey::Space)
-                if !(k.mods.control_key() || k.mods.alt_key() || k.mods.super_key()) => {},
-            Some(_) => {
-                // Tab, arrows and the like stay with the child? No: the bar is
-                // modal, an arrow would move the cursor in the program behind it.
-                let _ = k;
-                return true;
-            },
-            None => {},
-        }
-        // a printable character goes into the query; a chord does not (Ctrl+C
-        // must still interrupt the program)
-        if k.mods.control_key() || k.mods.alt_key() || k.mods.super_key() {
-            return false;
-        }
-        // a named key that got this far is the space bar, which carries no text
-        let space = if k.named == Some(NamedKey::Space) {
-            Some(" ")
-        } else {
-            None
-        };
-        let Some(text) = k.text.or(k.character).or(space) else {
-            return true;
-        };
-        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-        if clean.is_empty() {
-            return true;
-        }
-        let term = &self.tabs[self.active].term;
-        if let Some(s) = self.search.as_mut() {
-            for c in clean.chars() {
-                s.push(c, term);
             }
         }
-        self.after_query();
-        true
-    }
-
-    /// `Enter` in the bar. Inside copy-mode it confirms: the cursor joins the
-    /// hit the view is already on, and `n` walks from there. Outside it keeps
-    /// stepping through the matches. An empty query is not a search: `Enter`
-    /// does not wipe the last one the copy-mode may still be walking.
-    fn search_enter(&mut self, back: bool) {
-        let in_copy = self.copy.is_some();
-        let confirmed = if let Some(s) = self.search.as_mut() {
-            let confirm = !s.query.is_empty();
-            let hit = if confirm {
-                let t = &self.tabs[self.active];
-                SearchSession::confirm_walk(s, in_copy, back, &t.term)
-            } else {
-                None
-            };
-            let s = s.clone();
-            let t = &self.tabs[self.active];
-            if confirm {
-                self.search_session.remember(t.id, t.term.abs_gen, &s);
-            }
-            self.show_current(&s);
-            Some((s, hit))
-        } else {
-            None
-        };
-        if let Some((s, hit)) = confirmed {
-            let t = &self.tabs[self.active];
-            if let Some(mode) = self.copy.as_mut() {
-                // A query with no match replaces the mode's old search: `n`
-                // must not walk hits of a query that was confirmed and then
-                // abandoned. An empty query was never confirmed, so the mode
-                // keeps its own.
-                if !s.query.is_empty() {
-                    mode.search = Some(LastSearch::of(t.id, t.term.abs_gen, s));
-                }
-                if let Some(hit) = hit {
-                    mode.cursor = Anchor {
-                        line: hit.line,
-                        col: hit.col,
-                        gen: t.term.abs_gen,
-                    };
-                }
-            }
-            if hit.is_some() {
-                self.copy_show();
-            }
+        if hit.is_some() {
+            self.copy_show();
         }
-        self.redraw();
     }
 
-    /// After the query changed: the view goes to the first match, and the rows
-    /// are rebuilt.
-    fn after_query(&mut self) {
-        let s = self.search.clone();
-        if let Some(s) = s.as_ref() {
-            self.show_current(s);
-        }
-        self.redraw();
-    }
-
-    /// Sends the view to the current match: the line lands on the first row, so
-    /// the match is never half-hidden at the top.
-    fn show_current(&mut self, s: &tortty_core::search::Search) {
-        let Some(hit) = s.current() else {
-            return;
-        };
-        let t = &self.tabs[self.active];
-        let off = (t.term.scrolled as i64 - hit.line).clamp(0, t.term.scrollback.len() as i64);
-        // clamped to `0..=len` above
-        #[allow(clippy::cast_sign_loss)]
-        let off = off as usize;
-        self.tabs[self.active].view_off = off;
-    }
-
-    /// What the renderer draws for the search (`M-D`): the matches that are in
-    /// sight, in **view rows**, and the bar's text.
-    fn search_view(&self) -> Option<crate::render::SearchView> {
-        let s = self.search.as_ref()?;
-        let t = &self.tabs[self.active];
-        let rows = t.term.rows;
-        let cols = t.term.cols;
-        let top = t.term.scrolled as i64 - t.view_off as i64;
-        let mut hits = Vec::new();
-        for (i, h) in s.hits.iter().enumerate() {
-            let row = h.line - top;
-            if row < 0 || row >= rows as i64 || h.col >= cols {
-                continue;
-            }
-            #[allow(clippy::cast_sign_loss)]
-            let row = row as usize;
-            hits.push((row, h.col, h.len, i == s.at));
-        }
-        // the count chip only exists once there is a query: `[ ]` next to an
-        // empty field would say nothing
-        let count = (!s.query.is_empty()).then(|| s.count());
-        Some(crate::render::SearchView {
-            hits,
-            query: s.query.clone(),
-            count,
-        })
-    }
-
+    /// Keyboard during the rename: typing edits, Enter confirms, Esc cancels.
+    /// Returns `true` when the key was consumed (the child does not see it).
     fn rename_key(&mut self, k: &KeyIn<'_>) -> bool {
         if self.rename.is_none() {
             return false;
@@ -4859,10 +4734,7 @@ impl App {
         }
         let t = &self.tabs[self.active];
         let cursor = t.term.anchor_at(t.view_off, 0, 0);
-        let search = self
-            .search
-            .take()
-            .map(|s| LastSearch::of(t.id, t.term.abs_gen, s));
+        let search = self.search_session.take_for_mode(t.id, t.term.abs_gen);
         self.copy = Some(CopyMode {
             cursor,
             anchor: None,
@@ -4974,9 +4846,7 @@ impl App {
     fn copy_search(&mut self, back: bool) {
         let t = &self.tabs[self.active];
         let own = self.copy.as_ref().and_then(|m| m.search.as_ref());
-        let walked = self
-            .search_session
-            .walk(self.search.clone(), own, t.id, &t.term, back);
+        let walked = self.search_session.walk(own, t.id, &t.term, back);
         let Some((stamped, hit)) = walked else {
             return;
         };
@@ -5204,22 +5074,22 @@ impl CopyMode {
 
 /// A key in pieces, without depending on `KeyEvent`: the real keyboard and the
 /// socket's `keys` verb go through the **same** shortcut and encoder path.
-struct KeyIn<'a> {
-    named: Option<NamedKey>,
-    character: Option<&'a str>,
-    text: Option<&'a str>,
+pub(crate) struct KeyIn<'a> {
+    pub(crate) named: Option<NamedKey>,
+    pub(crate) character: Option<&'a str>,
+    pub(crate) text: Option<&'a str>,
     /// Digit of the physical key (0..=9); on the socket it comes from `spec`
     /// itself.
-    digit: Option<usize>,
+    pub(crate) digit: Option<usize>,
     /// Keycap of **this** layout, modifiers ignored: what the config names when a
     /// shortcut modifier is held. On ABNT2 the key printed `[` arrives with the
     /// character `{` and with the US index `BracketRight`, and neither is the
     /// name the user wrote — `[` is.
-    keycap: Option<char>,
+    pub(crate) keycap: Option<char>,
     /// US index of the physical key: the fallback when the layout cannot name the
     /// key (Windows, a dead key, a multi-character result).
-    physical: Option<char>,
-    mods: ModifiersState,
+    pub(crate) physical: Option<char>,
+    pub(crate) mods: ModifiersState,
 }
 
 impl KeyIn<'_> {

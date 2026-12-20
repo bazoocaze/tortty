@@ -1,8 +1,12 @@
-//! The scrollback search state: the last confirmed search and the
-//! copy-mode walk that picks which search `n`/`N` use.
+//! The scrollback search (`M-D`): the open bar, its matches and the last
+//! search confirmed with `Enter`, plus the copy-mode walk that picks which
+//! search `n`/`N` use.
 
 use tortty_core::search::{Hit, Search};
 use tortty_core::{Anchor, Term};
+use winit::keyboard::NamedKey;
+
+use crate::app::KeyIn;
 
 /// The one last search of the app, owned by the tab that confirmed it and
 /// discarded when that tab's `abs_gen` changes.
@@ -20,20 +24,252 @@ impl LastSearch {
     }
 }
 
-/// The scrollback search state: the last search confirmed with `Enter`, owned
-/// by the tab where it was confirmed and valid only at the same `abs_gen`.
-/// `n`/`N` walk it there after the bar is dismissed; other tabs do not use it.
+/// What `Enter` in the bar produced: the view offset for the bar's current
+/// match, and the search it confirmed with the hit it landed on (`Some`
+/// whenever the bar was open; an empty query still yields `Some((s, None))`,
+/// and the App is the one that checks `!s.query.is_empty()`).
+pub(crate) struct EnterOut {
+    pub(crate) view_off: Option<usize>,
+    pub(crate) confirmed: Option<(Search, Option<Hit>)>,
+}
+
+/// What a key in the bar asks the App to do. The component never redraws and
+/// never writes `Tab::view_off`.
+pub(crate) struct KeyOut {
+    pub(crate) consumed: bool,
+    pub(crate) redraw: bool,
+    pub(crate) view_off: Option<usize>,
+    pub(crate) confirmed: Option<(Search, Option<Hit>)>,
+}
+
+/// The scrollback search state (`M-D`): the bar while it is open, and the last
+/// search confirmed with `Enter`, owned by the tab where it was confirmed and
+/// valid only at the same `abs_gen`. `n`/`N` walk the last one there after the
+/// bar is dismissed; other tabs do not use it.
 pub(crate) struct SearchSession {
+    search: Option<Search>,
     last_search: Option<LastSearch>,
 }
 
 impl SearchSession {
     pub(crate) fn new() -> SearchSession {
-        SearchSession { last_search: None }
+        SearchSession {
+            search: None,
+            last_search: None,
+        }
     }
 
-    pub(crate) fn remember(&mut self, tab: u64, gen: u64, s: &Search) {
+    /// The bar's search while it is open (for the debug socket's `state`).
+    pub(crate) fn search(&self) -> Option<&Search> {
+        self.search.as_ref()
+    }
+
+    fn key_out(consumed: bool, redraw: bool) -> KeyOut {
+        KeyOut {
+            consumed,
+            redraw,
+            view_off: None,
+            confirmed: None,
+        }
+    }
+
+    fn remember(&mut self, tab: u64, gen: u64, s: &Search) {
         self.last_search = Some(LastSearch::of(tab, gen, s.clone()));
+    }
+
+    /// Opens the search bar over the scrollback (`M-D`). It starts from the
+    /// last query, which is what makes `Ctrl+Shift+F` useful the second time.
+    /// Returns the view offset of the current match, if any.
+    pub(crate) fn open_search(&mut self, term: &Term) -> Option<usize> {
+        let mut s = self.search.take().unwrap_or_default();
+        s.run(term);
+        let off = Self::show_current(&s, term);
+        self.search = Some(s);
+        off
+    }
+
+    /// Closes the bar. `true` = there was one open.
+    pub(crate) fn close_search(&mut self) -> bool {
+        self.search.take().is_some()
+    }
+
+    /// The keys of the search bar: text goes into the query, `Enter` walks the
+    /// matches, `Esc` closes. The App consumes the key when `consumed` is true.
+    pub(crate) fn search_key(
+        &mut self,
+        k: &KeyIn<'_>,
+        term: &Term,
+        tab: u64,
+        in_copy: bool,
+    ) -> KeyOut {
+        if self.search.is_none() {
+            return Self::key_out(false, false);
+        }
+        match k.named {
+            Some(NamedKey::Escape) => {
+                self.close_search();
+                return KeyOut {
+                    consumed: true,
+                    redraw: true,
+                    view_off: None,
+                    confirmed: None,
+                };
+            },
+            Some(NamedKey::Enter) => {
+                let e = self.search_enter(term, tab, in_copy, k.mods.shift_key());
+                return KeyOut {
+                    consumed: true,
+                    redraw: true,
+                    view_off: e.view_off,
+                    confirmed: e.confirmed,
+                };
+            },
+            Some(NamedKey::Backspace) => {
+                let alive = match self.search.as_mut() {
+                    Some(s) => s.pop(term),
+                    None => false,
+                };
+                if alive {
+                    return KeyOut {
+                        consumed: true,
+                        redraw: true,
+                        view_off: self.after_query(term),
+                        confirmed: None,
+                    };
+                }
+                self.close_search();
+                return KeyOut {
+                    consumed: true,
+                    redraw: true,
+                    view_off: None,
+                    confirmed: None,
+                };
+            },
+            // The space bar arrives as a named key, never as text, so the
+            // catch-all below would swallow it and nobody could search for
+            // `error: ` or `foo bar`. Inside the bar it is a character.
+            Some(NamedKey::Space)
+                if !(k.mods.control_key() || k.mods.alt_key() || k.mods.super_key()) => {},
+            Some(_) => {
+                // Tab, arrows and the like stay with the child? No: the bar is
+                // modal, an arrow would move the cursor in the program behind it.
+                let _ = k;
+                return Self::key_out(true, false);
+            },
+            None => {},
+        }
+        // a printable character goes into the query; a chord does not (Ctrl+C
+        // must still interrupt the program)
+        if k.mods.control_key() || k.mods.alt_key() || k.mods.super_key() {
+            return Self::key_out(false, false);
+        }
+        // a named key that got this far is the space bar, which carries no text
+        let space = if k.named == Some(NamedKey::Space) {
+            Some(" ")
+        } else {
+            None
+        };
+        let Some(text) = k.text.or(k.character).or(space) else {
+            return Self::key_out(true, false);
+        };
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        if clean.is_empty() {
+            return Self::key_out(true, false);
+        }
+        if let Some(s) = self.search.as_mut() {
+            for c in clean.chars() {
+                s.push(c, term);
+            }
+        }
+        let view_off = self.after_query(term);
+        KeyOut {
+            consumed: true,
+            redraw: true,
+            view_off,
+            confirmed: None,
+        }
+    }
+
+    /// `Enter` in the bar. Inside copy-mode it confirms: the cursor joins the
+    /// hit the view is already on, and `n` walks from there. Outside it keeps
+    /// stepping through the matches. An empty query is not a search: `Enter`
+    /// does not wipe the last one the copy-mode may still be walking.
+    pub(crate) fn search_enter(
+        &mut self,
+        term: &Term,
+        tab: u64,
+        in_copy: bool,
+        back: bool,
+    ) -> EnterOut {
+        let Some(s) = self.search.as_mut() else {
+            return EnterOut {
+                view_off: None,
+                confirmed: None,
+            };
+        };
+        let confirm = !s.query.is_empty();
+        let hit = if confirm {
+            Self::confirm_walk(s, in_copy, back, term)
+        } else {
+            None
+        };
+        let s = s.clone();
+        if confirm {
+            self.remember(tab, term.abs_gen, &s);
+        }
+        let view_off = Self::show_current(&s, term);
+        EnterOut {
+            view_off,
+            confirmed: Some((s, hit)),
+        }
+    }
+
+    /// After the query changed: the view goes to the first match, and the rows
+    /// are rebuilt.
+    fn after_query(&self, term: &Term) -> Option<usize> {
+        Self::show_current(self.search.as_ref()?, term)
+    }
+
+    /// Sends the view to the current match: the line lands on the first row, so
+    /// the match is never half-hidden at the top.
+    fn show_current(s: &Search, term: &Term) -> Option<usize> {
+        let hit = s.current()?;
+        let off = (term.scrolled as i64 - hit.line).clamp(0, term.scrollback.len() as i64);
+        // clamped to `0..=len` above
+        #[allow(clippy::cast_sign_loss)]
+        let off = off as usize;
+        Some(off)
+    }
+
+    /// What the renderer draws for the search (`M-D`): the matches that are in
+    /// sight, in **view rows**, and the bar's text.
+    pub(crate) fn search_view(
+        &self,
+        term: &Term,
+        view_off: usize,
+    ) -> Option<crate::render::SearchView> {
+        let s = self.search.as_ref()?;
+        let rows = term.rows;
+        let cols = term.cols;
+        let top = term.scrolled as i64 - view_off as i64;
+        let mut hits = Vec::new();
+        for (i, h) in s.hits.iter().enumerate() {
+            let row = h.line - top;
+            if row < 0 || row >= rows as i64 || h.col >= cols {
+                continue;
+            }
+            #[allow(clippy::cast_sign_loss)]
+            let row = row as usize;
+            hits.push((row, h.col, h.len, i == s.at));
+        }
+        // the count chip only exists once there is a query: `[ ]` next to an
+        // empty field would say nothing
+        let count = (!s.query.is_empty()).then(|| s.count());
+        Some(crate::render::SearchView {
+            hits,
+            query: s.query.clone(),
+            count,
+        })
     }
 
     /// Which search the mode keeps when `n` moves it: the open bar first, then
@@ -68,12 +304,7 @@ impl SearchSession {
     /// only when it is itself alive (`find` names live rows alone today, so
     /// the guard is what keeps a future cache honest). Outside the mode the
     /// bar just steps.
-    pub(crate) fn confirm_walk(
-        s: &mut Search,
-        in_copy: bool,
-        back: bool,
-        term: &Term,
-    ) -> Option<Hit> {
+    fn confirm_walk(s: &mut Search, in_copy: bool, back: bool, term: &Term) -> Option<Hit> {
         if !in_copy {
             return s.step(back);
         }
@@ -137,27 +368,61 @@ impl SearchSession {
         Some(l.clone())
     }
 
+    fn for_mode(&mut self, own: Option<&LastSearch>, tab: u64, term: &Term) -> Option<Search> {
+        let last = Self::last_for_state(&mut self.last_search, tab, term.abs_gen).map(|l| l.search);
+        Self::search_for_mode(self.search.clone(), own, tab, term.abs_gen, last)
+    }
+
     pub(crate) fn walk(
         &mut self,
-        bar: Option<Search>,
         own: Option<&LastSearch>,
         tab: u64,
         term: &Term,
         back: bool,
     ) -> Option<(LastSearch, Option<Hit>)> {
         let gen = term.abs_gen;
-        let last = Self::last_for_state(&mut self.last_search, tab, gen).map(|l| l.search);
-        let mut s = Self::search_for_mode(bar, own, tab, gen, last)?;
+        let mut s = self.for_mode(own, tab, term)?;
         let hit = Self::step_to_alive(&mut s, back, gen, term);
         let stamped = LastSearch::of(tab, gen, s);
         self.last_search = Some(stamped.clone());
         Some((stamped, hit))
+    }
+
+    /// Hands the open bar to the copy-mode, stamped with the tab and generation
+    /// of the entry; the bar does not stay open after it.
+    pub(crate) fn take_for_mode(&mut self, tab: u64, gen: u64) -> Option<LastSearch> {
+        self.search.take().map(|s| LastSearch::of(tab, gen, s))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winit::keyboard::{ModifiersState, NamedKey};
+
+    fn plain(text: &str) -> KeyIn<'_> {
+        KeyIn {
+            named: None,
+            character: None,
+            text: Some(text),
+            digit: None,
+            keycap: None,
+            physical: None,
+            mods: ModifiersState::empty(),
+        }
+    }
+
+    fn named(n: NamedKey, mods: ModifiersState) -> KeyIn<'static> {
+        KeyIn {
+            named: Some(n),
+            character: None,
+            text: None,
+            digit: None,
+            keycap: None,
+            physical: None,
+            mods,
+        }
+    }
 
     #[test]
     fn the_bar_wins_then_the_mode_then_the_last_query() {
@@ -312,8 +577,9 @@ mod tests {
         assert_eq!(bar.hits.len(), 2);
         let expected = bar.hits[1];
         let mut session = SearchSession::new();
+        session.search = Some(bar);
         let (stamped, hit) = session
-            .walk(Some(bar), None, 7, &term, false)
+            .walk(None, 7, &term, false)
             .expect("a search to walk");
         assert_eq!(hit, Some(expected));
         assert_eq!(stamped.tab, 7);
@@ -337,7 +603,7 @@ mod tests {
         let mut session = SearchSession::new();
         session.remember(7, gen, &confirmed);
         let (stamped, _) = session
-            .walk(None, Some(&own), 7, &term, false)
+            .walk(Some(&own), 7, &term, false)
             .expect("a search to walk");
         assert_eq!(stamped.search.query, "warn");
 
@@ -347,8 +613,172 @@ mod tests {
         let mut session = SearchSession::new();
         session.remember(7, gen, &confirmed);
         let (stamped, _) = session
-            .walk(None, Some(&stale), 7, &term, false)
+            .walk(Some(&stale), 7, &term, false)
             .expect("a search to walk");
         assert_eq!(stamped.search.query, "alpha");
+    }
+
+    #[test]
+    fn an_empty_enter_keeps_the_last_search_and_the_mode() {
+        use tortty_core::{search::Search, Term};
+        let mut term = Term::new(20, 3);
+        term.feed(b"alpha\r\n");
+        let mut session = SearchSession::new();
+        let mut last = Search::new("alpha");
+        last.run(&term);
+        session.remember(7, term.abs_gen, &last);
+        let remembered = session.last_search.clone();
+        let off = session.open_search(&term);
+        assert_eq!(off, None);
+        let out = session.search_enter(&term, 7, true, false);
+        assert_eq!(out.view_off, None);
+        assert_eq!(out.confirmed, Some((Search::new(""), None)));
+        assert_eq!(session.last_search, remembered);
+    }
+
+    #[test]
+    fn the_enter_records_the_last_search_and_reports_the_view_off() {
+        use tortty_core::Term;
+        let mut term = Term::new(20, 3);
+        term.feed(b"alpha one\r\nbeta\r\nalpha two\r\n");
+        let mut session = SearchSession::new();
+        session.open_search(&term);
+        let typed = session.search_key(&plain("alpha"), &term, 7, false);
+        assert!(typed.consumed);
+        assert!(typed.redraw);
+        let out = session.search_enter(&term, 7, false, false);
+        let saved = session.last_search.clone().expect("confirmed search");
+        assert_eq!((saved.tab, saved.gen), (7, term.abs_gen));
+        assert_eq!(saved.search.query, "alpha");
+        let (s, hit) = out.confirmed.expect("bar was open");
+        assert_eq!(s.query, "alpha");
+        assert!(hit.is_some());
+        let expected = SearchSession::show_current(&s, &term);
+        assert_eq!(out.view_off, expected);
+        assert!(expected.is_some());
+    }
+
+    #[test]
+    fn a_space_arrives_as_a_named_key_and_is_typed() {
+        use tortty_core::Term;
+        let mut term = Term::new(20, 3);
+        term.feed(b"foo bar\r\n");
+        let mut session = SearchSession::new();
+        session.open_search(&term);
+        let out = session.search_key(
+            &named(NamedKey::Space, ModifiersState::empty()),
+            &term,
+            7,
+            false,
+        );
+        assert!(out.consumed);
+        assert!(out.redraw);
+        assert_eq!(session.search().map(|s| s.query.as_str()), Some(" "));
+    }
+
+    #[test]
+    fn a_chord_passes_to_the_child_and_a_named_key_is_swallowed() {
+        use tortty_core::Term;
+        let mut term = Term::new(20, 3);
+        term.feed(b"alpha\r\n");
+        let mut session = SearchSession::new();
+        session.open_search(&term);
+        let mut ctrl_c = plain("c");
+        ctrl_c.mods = ModifiersState::CONTROL;
+        let chord = session.search_key(&ctrl_c, &term, 7, false);
+        assert!(!chord.consumed);
+        assert!(!chord.redraw);
+        assert_eq!(session.search().map(|s| s.query.as_str()), Some(""));
+        let swallowed = session.search_key(
+            &named(NamedKey::Tab, ModifiersState::empty()),
+            &term,
+            7,
+            false,
+        );
+        assert!(swallowed.consumed);
+        assert!(!swallowed.redraw);
+        assert_eq!(session.search().map(|s| s.query.as_str()), Some(""));
+    }
+
+    #[test]
+    fn an_empty_backspace_closes_the_bar() {
+        use tortty_core::Term;
+        let term = Term::new(20, 3);
+        let mut session = SearchSession::new();
+        session.open_search(&term);
+        assert!(session.search().is_some());
+        let out = session.search_key(
+            &named(NamedKey::Backspace, ModifiersState::empty()),
+            &term,
+            7,
+            false,
+        );
+        assert!(out.consumed);
+        assert!(out.redraw);
+        assert_eq!(out.view_off, None);
+        assert!(session.search().is_none());
+    }
+
+    #[test]
+    fn the_open_keeps_the_last_query_and_the_take_gives_it_to_the_mode() {
+        use tortty_core::Term;
+        let mut term = Term::new(20, 3);
+        term.feed(b"alpha one\r\nalpha two\r\n");
+        let mut session = SearchSession::new();
+        session.open_search(&term);
+        session.search_key(&plain("alpha"), &term, 7, false);
+        let off = session.open_search(&term);
+        assert!(off.is_some());
+        assert_eq!(session.search().map(|s| s.query.as_str()), Some("alpha"));
+        assert_eq!(session.search().map(|s| s.hits.len()), Some(2));
+        let taken = session
+            .take_for_mode(7, term.abs_gen)
+            .expect("bar handed to the mode");
+        assert_eq!((taken.tab, taken.gen), (7, term.abs_gen));
+        assert_eq!(taken.search.query, "alpha");
+        assert!(session.search().is_none());
+    }
+
+    #[test]
+    fn the_bar_view_lists_only_the_hits_inside_the_view_rows() {
+        use tortty_core::Term;
+        let term = Term::new(4, 3);
+        let mut session = SearchSession::new();
+        session.search = Some(Search {
+            query: "alpha".to_string(),
+            hits: vec![
+                Hit {
+                    line: -1,
+                    col: 0,
+                    len: 1,
+                },
+                Hit {
+                    line: 0,
+                    col: 1,
+                    len: 2,
+                },
+                Hit {
+                    line: 1,
+                    col: 4,
+                    len: 1,
+                },
+                Hit {
+                    line: 2,
+                    col: 0,
+                    len: 2,
+                },
+            ],
+            at: 1,
+        });
+        let view = session.search_view(&term, 0).expect("open bar view");
+        assert_eq!(view.query, "alpha");
+        assert_eq!(view.count.as_deref(), Some("2/4"));
+        assert_eq!(view.hits, vec![(0, 1, 2, true), (2, 0, 2, false)]);
+
+        let mut empty = SearchSession::new();
+        empty.open_search(&term);
+        let view = empty.search_view(&term, 0).expect("empty bar view");
+        assert_eq!(view.count, None);
+        assert_eq!(view.hits, [] as [(usize, usize, usize, bool); 0]);
     }
 }
