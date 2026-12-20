@@ -1,4 +1,5 @@
 use super::*;
+use tortty_core::config::Bell;
 
 /// The clipboard carries the file the program sent, not a re-encoding of it:
 /// for `f=100` the bytes are already a PNG, and the copy is a passthrough. A
@@ -179,41 +180,6 @@ fn workspace(name: &str) -> Workspace {
     }
 }
 
-/// Presence decides the mark, and it decides it the same way for every
-/// sender: watching gives an echo, being elsewhere gives a mark that waits.
-#[test]
-fn presence_decides_the_lifetime_of_the_mark() {
-    let watching = Presence {
-        tab_visible: true,
-        window_focused: true,
-    };
-    let mut front = Tab::new(20, 5);
-    front.term.feed(b"\x1b]9;done\x07");
-    let mut out = PumpOut::default();
-    front.pump(Bell::None, watching, &mut out);
-    assert!(
-        matches!(front.mark, Mark::Fading(_)),
-        "an echo, not a badge"
-    );
-    assert!(!card_alert([&front]), "what was watched does not light it");
-    assert!(!out.urgency, "the window is focused");
-
-    let elsewhere = Presence {
-        tab_visible: false,
-        window_focused: false,
-    };
-    let mut back = Tab::new(20, 5);
-    back.term.feed(b"\x1b]9;done\x07");
-    let mut out = PumpOut::default();
-    back.pump(Bell::None, elsewhere, &mut out);
-    assert_eq!(back.mark, Mark::UntilVisit, "waits for the visit");
-    assert!(out.urgency, "and the window is not focused");
-
-    // visited: the mark echoes once and goes
-    back.visited(std::time::Instant::now());
-    assert!(matches!(back.mark, Mark::Fading(_)));
-}
-
 /// The workspace card is not a remembered event: it is read from the marks
 /// of the tabs, so it says the truth wherever the notification arrived and
 /// whatever the order of the visits (`B8`).
@@ -252,86 +218,6 @@ fn the_card_is_read_from_the_marks_of_the_tabs() {
     after.pump(Bell::None, elsewhere, &mut out);
     after.visited(std::time::Instant::now());
     assert!(!card_alert([&after]));
-}
-
-/// `bell audible` is a sound and nothing else; `bell none` throws the BEL
-/// away. Only `bell visual` makes it a notification.
-#[test]
-fn the_bell_is_a_notification_only_under_visual() {
-    let watching = Presence {
-        tab_visible: true,
-        window_focused: true,
-    };
-    let mut t = Tab::new(20, 5);
-    t.term.feed(b"\x07");
-    let mut out = PumpOut::default();
-    t.pump(Bell::Audible, watching, &mut out);
-    assert_eq!(out.beeps, 1);
-    assert_eq!(t.mark, Mark::None, "a sound is not a notification");
-    assert!(t.term.notifications.is_empty());
-
-    let mut v = Tab::new(20, 5);
-    v.term.feed(b"\x07");
-    let mut out = PumpOut::default();
-    v.pump(Bell::Visual, watching, &mut out);
-    assert_eq!(out.beeps, 0);
-    assert_eq!(v.term.notifications.len(), 1, "the BEL is in the list");
-    assert!(matches!(v.mark, Mark::Fading(_)));
-
-    let mut n = Tab::new(20, 5);
-    n.term.feed(b"\x07");
-    let mut out = PumpOut::default();
-    n.pump(Bell::None, watching, &mut out);
-    assert_eq!(out.beeps, 0);
-    assert_eq!(n.mark, Mark::None);
-    assert!(n.term.notifications.is_empty(), "discarded");
-}
-
-/// `B85`: the alt-screen flip brings the view back to the live screen —
-/// before the fix, `less` opened with `view_off` inherited from the
-/// history and the view sat on the shell prompt behind the pager.
-#[test]
-fn the_alt_screen_flip_puts_the_view_back_on_the_live_screen() {
-    let mut t = Tab::new(20, 5);
-    t.view_off = 7;
-    t.term.feed(b"\x1b[?1049h");
-    t.alt_flip(false);
-    assert_eq!(t.view_off, 0, "entering the alt screen drops the offset");
-    t.term.feed(b"\x1b[?1049l");
-    t.alt_flip(true);
-    assert_eq!(t.view_off, 0, "leaving it does the same on the way back");
-}
-
-/// `B85`: a flip that did not happen touches nothing — the wheel and the
-/// keys own the offset while the screen does not change hands.
-#[test]
-fn no_alt_flip_leaves_the_view_alone() {
-    let mut t = Tab::new(20, 5);
-    t.view_off = 4;
-    t.term.feed(b"\x1b[?1049h");
-    t.alt_flip(true); // was already on
-    assert_eq!(t.view_off, 4, "no flip, no reset");
-}
-
-/// `RIS` after a notification must still pump: the counters only move
-/// forward, and a reset that rewinds them turns the `while seen != count`
-/// below into ~2^32 laps — the tab hangs. (Pre-fix this test never
-/// returns; run it under `timeout`.)
-#[test]
-fn a_reset_after_a_notification_still_pumps() {
-    let watching = Presence {
-        tab_visible: true,
-        window_focused: true,
-    };
-    let mut t = Tab::new(20, 5);
-    t.term.feed(b"\x1b]9;done\x07");
-    let mut out = PumpOut::default();
-    t.pump(Bell::None, watching, &mut out);
-    t.term.feed(b"\x1bc"); // RIS
-    let mut out = PumpOut::default();
-    t.pump(Bell::None, watching, &mut out);
-    assert_eq!(t.term.notifs, 1, "the count never rewinds");
-    assert_eq!(t.term.last_notification(), "done", "nor does the list");
 }
 
 #[test]
@@ -397,89 +283,6 @@ fn a_new_workspace_leaves_the_others_where_they_were() {
         "the one left behind keeps its place in the order"
     );
     assert_eq!(new_front, 3, "and the new workspace is the last one");
-}
-
-#[test]
-fn the_directory_of_a_tab_dies_with_its_child() {
-    // `B51`: `save_geometry` used to read the layout **after** `last_words`,
-    // and a tab's directory is `/proc/<pid>/cwd`. This is the window that was
-    // being lost — every tab came back with `cwds: [null]`.
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
-    let dir = std::env::temp_dir();
-    let mut pty = Pty::spawn(
-        Some("exec sleep 30"),
-        None,
-        Some(dir.as_path()),
-        80,
-        24,
-        (8.0, 16.0),
-        tx,
-        wake,
-    )
-    .expect("a pty with a shell in it");
-    assert_eq!(tab_cwd(Some(&pty), None), Some(dir.clone()));
-    pty.hangup();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while std::time::Instant::now() < deadline && tab_cwd(Some(&pty), None).is_some() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(
-        tab_cwd(Some(&pty), None),
-        None,
-        "a tab read after the hangup has no directory — the layout goes first"
-    );
-}
-
-#[test]
-fn the_next_tab_prefers_proc_and_takes_osc7_as_the_last_resort() {
-    let here = std::env::temp_dir();
-    let here_s = here.to_str().expect("temp dir is UTF-8");
-    // `/proc` answered: the shell's word does not override it
-    assert_eq!(
-        prefer_cwd(Some(here.clone()), Some("/nope")),
-        Some(here.clone())
-    );
-    // `/proc` did not: the shell is what is left
-    assert_eq!(prefer_cwd(None, Some(here_s)), Some(here.clone()));
-    // and a path that no longer exists does not become a cwd
-    assert_eq!(prefer_cwd(None, Some("/nope/nope/nope")), None);
-    assert_eq!(prefer_cwd(None, None), None);
-}
-
-/// The title tortty invents for a directory: `~` at home, `/` at the root, the
-/// last component anywhere else. The comparison is by `Path`, so a sibling whose
-/// name merely starts with the same letters (`/home/user2`) is a different
-/// directory — and the username, which says nothing about where you are, never
-/// becomes the title of your own home.
-#[test]
-fn a_directory_in_the_title_says_where_it_is() {
-    let home = std::path::Path::new("/home/user");
-    let t = |p: &str| dir_title(std::path::Path::new(p), Some(home));
-    assert_eq!(t("/home/user"), Some("~".to_string()));
-    // a trailing slash is the same directory, not a different one
-    assert_eq!(
-        dir_title(
-            std::path::Path::new("/home/user/"),
-            Some(std::path::Path::new("/home/user"))
-        ),
-        Some("~".to_string())
-    );
-    // everything else keeps the basename it always had
-    assert_eq!(t("/home/user/project"), Some("project".to_string()));
-    assert_eq!(
-        t("/home/user/dados/desenv/gh/tortty"),
-        Some("tortty".to_string())
-    );
-    assert_eq!(t("/home/user2/project"), Some("project".to_string()));
-    assert_eq!(t("/tmp/x"), Some("x".to_string()));
-    // the root has no last component, and it says so
-    assert_eq!(t("/"), Some("/".to_string()));
-    // without a home there is nothing to call `~`
-    assert_eq!(
-        dir_title(std::path::Path::new("/home/user"), None),
-        Some("user".to_string())
-    );
 }
 
 /// `t=t` deletes what the protocol allows: a temp dir plus the marker.

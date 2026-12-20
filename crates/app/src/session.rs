@@ -1,7 +1,16 @@
 //! The session component: tabs and workspaces, the child cycle and the
 //! layout they save and restore.
 
+use std::fmt::Write as _;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
+
+use tortty_core::config::Bell;
+use tortty_core::{Anchor, Span, Term};
+
+use crate::log;
+use crate::platform;
+use crate::pty::Pty;
 
 /// What a tab's `pump` asks the app to do: window urgency and audible beeps
 /// (a toast is the caller's decision — a parked tab keeps its news to itself).
@@ -45,3 +54,580 @@ pub(crate) enum Mark {
 /// to be seen, short enough not to become a badge. A tab the user is *not*
 /// watching keeps its mark until they visit it (`Mark`).
 pub(crate) const FLASH_DUR: Duration = Duration::from_millis(800);
+
+/// One `?2026` transaction in the debug log: when it opened, how long it held
+/// the screen, and what it cleared/reset while holding it (`SyncTrace`).
+///
+/// The duration is the app's alone — the core has no clock — and it measures
+/// what the window cost *us*: the time between the read that opened it and the
+/// one that closed it. A window that opens and closes in a single read is
+/// therefore `0.0 ms` with `feeds 1`, which is the honest answer: the parser
+/// never held anything.
+/// The emulation's voice: what arrived and what the parser decided since the
+/// last drain, one line per event. The core only accumulates (bounded ring — a
+/// tab nobody watches forgets its oldest events and never stops).
+pub(crate) fn log_trace(term: &mut tortty_core::Term, who: &str) {
+    for ev in term.take_trace() {
+        log::line(log::Level::Info, "osc", &format!("{who} {}", ev.line()));
+    }
+}
+
+/// B80: a line the program wrote under the selection drops the selection
+/// whole — copying text the screen no longer shows is the failure this closes.
+/// One copy for both feeds: the front tab and the parked one share the rule.
+pub(crate) fn drop_sel_under_writes(tab: &mut Tab) {
+    if let Some(span) = tab.sel {
+        if tab.term.lines_written_under(&span) {
+            tab.sel = None;
+        }
+    }
+}
+
+pub(crate) fn log_sync(tab: &mut Tab, who: &str, view_before: usize, now: std::time::Instant) {
+    let view_now = tab.view_off;
+    if let Some(t) = tab.term.sync_open() {
+        if tab.sync_at.is_none() {
+            tab.sync_at = Some(now);
+            log::line(
+                log::Level::Info,
+                "sync",
+                &format!(
+                    "{who} CSI ?2026 begin — reads {}, {} B, view {view_before}, hist {}{}",
+                    t.feeds,
+                    t.bytes,
+                    tab.term.scrollback.len(),
+                    tally(t),
+                ),
+            );
+        }
+    }
+    for t in tab.term.take_sync_closed() {
+        // a window that opened and closed inside one read and did nothing the
+        // screen could feel (no byte written, no line pushed, no erase/reset —
+        // the read that opens it is not charged, so `bytes` alone proves
+        // nothing) is a frame wrapper, not an event: repeating it per frame is
+        // noise, not history
+        let structural = t.ed.iter().any(|c| *c > 0)
+            || t.home > 0
+            || t.stbm > 0
+            || t.alt > 0
+            || t.ris > 0
+            || t.decstr > 0;
+        if t.feeds <= 1 && t.bytes == 0 && t.hist == 0 && !structural {
+            continue;
+        }
+        let held = tab
+            .sync_at
+            .take()
+            .map_or(0.0, |at| now.duration_since(at).as_secs_f64() * 1000.0);
+        log::line(
+            log::Level::Info,
+            "sync",
+            &format!(
+                "{who} CSI ?2026 end — {held:.1} ms, reads {}, {} B, view {view_before}→{view_now}, \
+                 hist {}{}",
+                t.feeds,
+                t.bytes,
+                tab.term.scrollback.len(),
+                tally(&t),
+            ),
+        );
+    }
+}
+
+/// The counters of one window, in a fixed order so two lines can be diffed.
+///
+/// Only what the window actually carried is printed: eleven `×0` in every line
+/// is longer than the datum and hides the one counter that is not zero. An empty
+/// tally appends nothing at all, so a line that says `hist 12` and stops is a
+/// window that carried no clears.
+pub(crate) fn tally(t: &tortty_core::term::SyncTrace) -> String {
+    let mut out = String::new();
+    for (name, n) in [
+        ("ed0", t.ed[0]),
+        ("ed1", t.ed[1]),
+        ("ed2", t.ed[2]),
+        ("ed3", t.ed[3]),
+        ("el", t.el),
+        ("home", t.home),
+        ("stbm", t.stbm),
+        ("alt", t.alt),
+        ("ris", t.ris),
+        ("decstr", t.decstr),
+    ] {
+        if n > 0 {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            let _ = write!(out, "{name}×{n}");
+        }
+    }
+    if t.hist > 0 {
+        if !out.is_empty() {
+            out.push(',');
+        }
+        let _ = write!(out, " pushed {}", t.hist);
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!(" — {out}")
+}
+
+/// One tab: a terminal and the pty feeding it, plus the state that only makes
+/// sense while it is in front (view, selection, mouse drag).
+///
+/// The split matters because of F4: with N live tabs at once, each pty keeps
+/// reading; only what is "looking" (scrolling, selection) stays frozen in the
+/// tab that is not active.
+pub struct Tab {
+    /// Tab identity, monotonic and unique per run. The per-line damage
+    /// (A17/G17) stores per-line instances of the `Renderer`, so switching tabs
+    /// with the same geometry must not reuse any line — and an index will not
+    /// do: closing and opening a tab brings the index back, the identity not.
+    pub id: u64,
+    pub term: Term,
+    pub pty: Option<Pty>,
+    pub rx: Option<Receiver<Vec<u8>>>,
+    /// The tab that opened this one, when this one is a visit (the config editor):
+    /// closing it hands the view back to that tab instead of to the right
+    /// neighbour.
+    ///
+    /// The origin is its `id`, not its index: the removal that ends a visit moves
+    /// every index to the right of it, and a tab closed meanwhile moves the rest.
+    pub(crate) return_to: Option<u64>,
+    /// Lines scrolled into the history (0 = following the output).
+    pub view_off: usize,
+    /// Text selection, in absolute anchors.
+    pub sel: Option<Span>,
+    /// The selection being dragged is a **block** (`B5`): decided by Alt at the
+    /// press and kept for the whole drag, because the shape cannot change under
+    /// the hand that is drawing it.
+    pub sel_block: bool,
+    /// Anchor and pixel of the press: the drag only starts after 3 px.
+    pub press: Option<(Anchor, (f64, f64))>,
+    pub dragging: bool,
+    /// Last press on the grid and how many clicks it made: 2 selects the word,
+    /// 3 the line, 4 starts over.
+    pub click: Option<(Anchor, u8, std::time::Instant)>,
+    /// Accumulated row fraction from the wheel (a trackpad sends fractions).
+    pub scroll_frac: f32,
+    /// Travel still owed to a mouse-reporting child, in detents, per axis
+    /// (vertical, horizontal): the fraction that did not complete a notch yet
+    /// (`B40`). Separate from `scroll_frac` because that one is worth 3 lines a
+    /// notch and belongs to our own history.
+    pub child_frac: (f32, f32),
+    /// When the `?2026` window currently open was first seen. This is the only
+    /// clock the transaction gets: the core counts, the app times.
+    sync_at: Option<std::time::Instant>,
+    /// BELLs already handled (the `Term` counts them; the app decides what to play).
+    pub bells_seen: u32,
+    /// `OSC 9`/`777` already delivered (`M-K`): the toast fired and urgency
+    /// went out at drain time. Delivery is not acknowledgement — the badge
+    /// lives on `notifs_acked`.
+    pub notifs_seen: u32,
+    /// When each animated image of this tab is due (`B2`). Per tab because the
+    /// clock only runs for the tab on screen: a parked animation waits, it does
+    /// not jump six frames when you come back.
+    pub anim_due: std::collections::HashMap<u32, std::time::Instant>,
+    /// The alert mark of this tab (`M-K`): what the label's bell draws.
+    pub mark: Mark,
+    /// Title requested by OSC 0/2 (empty = derive from the cwd).
+    pub osc_title: String,
+    /// Temp file this tab reads (a viewer tab, `B81`): it dies with the tab —
+    /// the pager may keep reading while the tab lives, and nothing owes a file
+    /// to `/tmp` after that.
+    pub temp: Option<std::path::PathBuf>,
+}
+
+impl Tab {
+    pub(crate) fn new(cols: usize, rows: usize) -> Tab {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Tab {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            term: Term::new(cols, rows),
+            pty: None,
+            rx: None,
+            return_to: None,
+            view_off: 0,
+            sel: None,
+            sel_block: false,
+            press: None,
+            dragging: false,
+            click: None,
+            scroll_frac: 0.0,
+            child_frac: (0.0, 0.0),
+            sync_at: None,
+            bells_seen: 0,
+            notifs_seen: 0,
+            anim_due: std::collections::HashMap::new(),
+            osc_title: String::new(),
+            temp: None,
+            mark: Mark::None,
+        }
+    }
+
+    /// The label draws the bell while the mark lives.
+    pub(crate) fn alert(&self) -> bool {
+        self.mark != Mark::None
+    }
+
+    /// The user is looking at this tab now: the mark echoes for `FLASH_DUR` and
+    /// goes. This is the whole acknowledgement — there is no key that dismisses,
+    /// and no floor protecting it from typing.
+    pub(crate) fn visited(&mut self, now: std::time::Instant) {
+        self.notifs_seen = self.term.notifs;
+        if self.mark == Mark::UntilVisit {
+            self.mark = Mark::Fading(now + FLASH_DUR);
+        }
+    }
+
+    /// B85: the view follows the screen. Entering the alternate screen stashes
+    /// the main grid, and the history behind it stops being what the user is
+    /// looking at; leaving takes the main screen back. Either flip puts the view
+    /// on the live screen — a `view_off` pointed at the other buffer's history
+    /// shows lines that are not there (measured 2026-11-27: `less` opened with
+    /// `view_off` 26 inherited from the history and the view sat on the shell
+    /// prompt behind the pager).
+    pub(crate) fn alt_flip(&mut self, alt_before: bool) {
+        if alt_before != self.term.in_alt_screen() {
+            self.view_off = 0;
+        }
+    }
+
+    /// Advances the seen counters and reports what the app owes the user.
+    /// One logic for the front tab and the parked ones: the **presence** decides
+    /// the mark, and the sender never does.
+    pub(crate) fn pump(&mut self, bell: Bell, presence: Presence, out: &mut PumpOut) {
+        let bells = self.term.bells;
+        while self.bells_seen != bells {
+            self.bells_seen = self.bells_seen.wrapping_add(1);
+            match bell {
+                // the owner's rule: `audible` is a sound, `none` throws the BEL
+                // away, and only `visual` makes it a notification
+                Bell::None => {},
+                Bell::Audible => {
+                    out.beeps += 1;
+                    log::line(log::Level::Info, "notif", "BEL audible — beep");
+                },
+                Bell::Visual => {
+                    self.term
+                        .push_notification(tortty_core::notif::Source::Bell);
+                    log::line(log::Level::Info, "notif", "BEL visual — notification");
+                    self.raise(presence, out);
+                },
+            }
+        }
+        let notifs = self.term.notifs;
+        while self.notifs_seen != notifs {
+            self.notifs_seen = self.notifs_seen.wrapping_add(1);
+            // every notification the wire delivered, with who sent it and what
+            // it said — this is the arrival, `raise` is only what we made of it
+            let news = self.term.notifications.entries().next().map(|n| {
+                format!(
+                    "{} id={} {:?} {:?}",
+                    n.source.name(),
+                    n.id.as_deref().unwrap_or("-"),
+                    n.shade,
+                    n.label()
+                )
+            });
+            log::line(
+                log::Level::Info,
+                "notif",
+                news.as_deref().unwrap_or("count moved, empty list"),
+            );
+            self.raise(presence, out);
+        }
+    }
+
+    /// One notification arrived. Where the user is decides what it becomes, and
+    /// the same two lifetimes serve every source.
+    fn raise(&mut self, presence: Presence, out: &mut PumpOut) {
+        if presence.watched() {
+            // already looking: an echo, not a demand
+            self.mark = Mark::Fading(std::time::Instant::now() + FLASH_DUR);
+            return;
+        }
+        self.mark = Mark::UntilVisit;
+        if !presence.window_focused {
+            out.urgency = true;
+        }
+    }
+
+    /// Tab name: OSC 0/2 wins, else the shell cwd, else the default.
+    pub(crate) fn title(&self) -> String {
+        if !self.osc_title.is_empty() {
+            return self.osc_title.clone();
+        }
+        match self.cwd_name() {
+            Some(cwd) => cwd,
+            None => "tortty".to_string(),
+        }
+    }
+
+    /// `basename` of the child process cwd (`/proc/<pid>/cwd`) — `~` at home and
+    /// `/` at the root; nothing without a directory.
+    fn cwd_name(&self) -> Option<String> {
+        let cwd = self.cwd()?;
+        dir_title(&cwd, platform::home().as_deref())
+    }
+
+    /// cwd of what is running **in front** of the pty: the shell may have
+    /// launched `vim`/`mc`, and their cwd is what the next tab should inherit
+    /// (the last descendant of the shell is the one in front).
+    pub(crate) fn cwd(&self) -> Option<std::path::PathBuf> {
+        tab_cwd(self.pty.as_ref(), self.term.cwd.as_deref())
+    }
+}
+
+/// cwd for the next tab: `/proc` answers where the program in front really is,
+/// `OSC 7` only where the shell thinks it is — so `/proc` wins and the shell's
+/// word is the last resort (a container, a stricter mount, a process tree the
+/// walk missed). A path that is no longer a directory is not a cwd: spawning a
+/// tab there would fail after the decision.
+/// The directory the tab is in: the cwd of what runs in front of its pty, with
+/// the `OSC 7` the program announced as the fallback (`B39` will make that the
+/// first candidate).
+///
+/// The `/proc` half only answers **while the child lives**, which is why
+/// `App::exiting` reads the layout before the hangup (`B51`): a tab read after
+/// the farewell has no directory left to give.
+fn tab_cwd(pty: Option<&Pty>, from_osc: Option<&str>) -> Option<std::path::PathBuf> {
+    let from_proc = pty.and_then(Pty::child_pid).and_then(platform::child_cwd);
+    prefer_cwd(from_proc, from_osc)
+}
+
+fn prefer_cwd(
+    from_proc: Option<std::path::PathBuf>,
+    from_osc: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    if from_proc.is_some() {
+        return from_proc;
+    }
+    let path = std::path::PathBuf::from(from_osc?);
+    path.is_dir().then_some(path)
+}
+
+/// The title a directory earns: `~` at home — the username says nothing about
+/// where you are — `/` at the root, and the last component anywhere else. The home
+/// is compared as a `Path`, so a trailing slash does not hide it, and a sibling
+/// whose name starts with the same letters (`/home/user2`) is a different directory.
+fn dir_title(cwd: &std::path::Path, home: Option<&std::path::Path>) -> Option<String> {
+    if home.is_some_and(|h| cwd == h) {
+        return Some("~".to_string());
+    }
+    if cwd.parent().is_none() {
+        return Some("/".to_string());
+    }
+    let name = tortty_core::term::sanitize_title(&cwd.file_name()?.to_string_lossy());
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::card_alert;
+
+    /// Presence decides the mark, and it decides it the same way for every
+    /// sender: watching gives an echo, being elsewhere gives a mark that waits.
+    #[test]
+    fn presence_decides_the_lifetime_of_the_mark() {
+        let watching = Presence {
+            tab_visible: true,
+            window_focused: true,
+        };
+        let mut front = Tab::new(20, 5);
+        front.term.feed(b"\x1b]9;done\x07");
+        let mut out = PumpOut::default();
+        front.pump(Bell::None, watching, &mut out);
+        assert!(
+            matches!(front.mark, Mark::Fading(_)),
+            "an echo, not a badge"
+        );
+        assert!(!card_alert([&front]), "what was watched does not light it");
+        assert!(!out.urgency, "the window is focused");
+
+        let elsewhere = Presence {
+            tab_visible: false,
+            window_focused: false,
+        };
+        let mut back = Tab::new(20, 5);
+        back.term.feed(b"\x1b]9;done\x07");
+        let mut out = PumpOut::default();
+        back.pump(Bell::None, elsewhere, &mut out);
+        assert_eq!(back.mark, Mark::UntilVisit, "waits for the visit");
+        assert!(out.urgency, "and the window is not focused");
+
+        // visited: the mark echoes once and goes
+        back.visited(std::time::Instant::now());
+        assert!(matches!(back.mark, Mark::Fading(_)));
+    }
+
+    /// `bell audible` is a sound and nothing else; `bell none` throws the BEL
+    /// away. Only `bell visual` makes it a notification.
+    #[test]
+    fn the_bell_is_a_notification_only_under_visual() {
+        let watching = Presence {
+            tab_visible: true,
+            window_focused: true,
+        };
+        let mut t = Tab::new(20, 5);
+        t.term.feed(b"\x07");
+        let mut out = PumpOut::default();
+        t.pump(Bell::Audible, watching, &mut out);
+        assert_eq!(out.beeps, 1);
+        assert_eq!(t.mark, Mark::None, "a sound is not a notification");
+        assert!(t.term.notifications.is_empty());
+
+        let mut v = Tab::new(20, 5);
+        v.term.feed(b"\x07");
+        let mut out = PumpOut::default();
+        v.pump(Bell::Visual, watching, &mut out);
+        assert_eq!(out.beeps, 0);
+        assert_eq!(v.term.notifications.len(), 1, "the BEL is in the list");
+        assert!(matches!(v.mark, Mark::Fading(_)));
+
+        let mut n = Tab::new(20, 5);
+        n.term.feed(b"\x07");
+        let mut out = PumpOut::default();
+        n.pump(Bell::None, watching, &mut out);
+        assert_eq!(out.beeps, 0);
+        assert_eq!(n.mark, Mark::None);
+        assert!(n.term.notifications.is_empty(), "discarded");
+    }
+
+    /// `B85`: the alt-screen flip brings the view back to the live screen —
+    /// before the fix, `less` opened with `view_off` inherited from the
+    /// history and the view sat on the shell prompt behind the pager.
+    #[test]
+    fn the_alt_screen_flip_puts_the_view_back_on_the_live_screen() {
+        let mut t = Tab::new(20, 5);
+        t.view_off = 7;
+        t.term.feed(b"\x1b[?1049h");
+        t.alt_flip(false);
+        assert_eq!(t.view_off, 0, "entering the alt screen drops the offset");
+        t.term.feed(b"\x1b[?1049l");
+        t.alt_flip(true);
+        assert_eq!(t.view_off, 0, "leaving it does the same on the way back");
+    }
+
+    /// `B85`: a flip that did not happen touches nothing — the wheel and the
+    /// keys own the offset while the screen does not change hands.
+    #[test]
+    fn no_alt_flip_leaves_the_view_alone() {
+        let mut t = Tab::new(20, 5);
+        t.view_off = 4;
+        t.term.feed(b"\x1b[?1049h");
+        t.alt_flip(true); // was already on
+        assert_eq!(t.view_off, 4, "no flip, no reset");
+    }
+
+    /// `RIS` after a notification must still pump: the counters only move
+    /// forward, and a reset that rewinds them turns the `while seen != count`
+    /// below into ~2^32 laps — the tab hangs. (Pre-fix this test never
+    /// returns; run it under `timeout`.)
+    #[test]
+    fn a_reset_after_a_notification_still_pumps() {
+        let watching = Presence {
+            tab_visible: true,
+            window_focused: true,
+        };
+        let mut t = Tab::new(20, 5);
+        t.term.feed(b"\x1b]9;done\x07");
+        let mut out = PumpOut::default();
+        t.pump(Bell::None, watching, &mut out);
+        t.term.feed(b"\x1bc"); // RIS
+        let mut out = PumpOut::default();
+        t.pump(Bell::None, watching, &mut out);
+        assert_eq!(t.term.notifs, 1, "the count never rewinds");
+        assert_eq!(t.term.last_notification(), "done", "nor does the list");
+    }
+
+    #[test]
+    fn the_directory_of_a_tab_dies_with_its_child() {
+        // `B51`: `save_geometry` used to read the layout **after** `last_words`,
+        // and a tab's directory is `/proc/<pid>/cwd`. This is the window that was
+        // being lost — every tab came back with `cwds: [null]`.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        let dir = std::env::temp_dir();
+        let mut pty = Pty::spawn(
+            Some("exec sleep 30"),
+            None,
+            Some(dir.as_path()),
+            80,
+            24,
+            (8.0, 16.0),
+            tx,
+            wake,
+        )
+        .expect("a pty with a shell in it");
+        assert_eq!(tab_cwd(Some(&pty), None), Some(dir.clone()));
+        pty.hangup();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && tab_cwd(Some(&pty), None).is_some() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            tab_cwd(Some(&pty), None),
+            None,
+            "a tab read after the hangup has no directory — the layout goes first"
+        );
+    }
+
+    #[test]
+    fn the_next_tab_prefers_proc_and_takes_osc7_as_the_last_resort() {
+        let here = std::env::temp_dir();
+        let here_s = here.to_str().expect("temp dir is UTF-8");
+        // `/proc` answered: the shell's word does not override it
+        assert_eq!(
+            prefer_cwd(Some(here.clone()), Some("/nope")),
+            Some(here.clone())
+        );
+        // `/proc` did not: the shell is what is left
+        assert_eq!(prefer_cwd(None, Some(here_s)), Some(here.clone()));
+        // and a path that no longer exists does not become a cwd
+        assert_eq!(prefer_cwd(None, Some("/nope/nope/nope")), None);
+        assert_eq!(prefer_cwd(None, None), None);
+    }
+
+    /// The title tortty invents for a directory: `~` at home, `/` at the root, the
+    /// last component anywhere else. The comparison is by `Path`, so a sibling whose
+    /// name merely starts with the same letters (`/home/user2`) is a different
+    /// directory — and the username, which says nothing about where you are, never
+    /// becomes the title of your own home.
+    #[test]
+    fn a_directory_in_the_title_says_where_it_is() {
+        let home = std::path::Path::new("/home/user");
+        let t = |p: &str| dir_title(std::path::Path::new(p), Some(home));
+        assert_eq!(t("/home/user"), Some("~".to_string()));
+        // a trailing slash is the same directory, not a different one
+        assert_eq!(
+            dir_title(
+                std::path::Path::new("/home/user/"),
+                Some(std::path::Path::new("/home/user"))
+            ),
+            Some("~".to_string())
+        );
+        // everything else keeps the basename it always had
+        assert_eq!(t("/home/user/project"), Some("project".to_string()));
+        assert_eq!(
+            t("/home/user/dados/desenv/gh/tortty"),
+            Some("tortty".to_string())
+        );
+        assert_eq!(t("/home/user2/project"), Some("project".to_string()));
+        assert_eq!(t("/tmp/x"), Some("x".to_string()));
+        // the root has no last component, and it says so
+        assert_eq!(t("/"), Some("/".to_string()));
+        // without a home there is nothing to call `~`
+        assert_eq!(
+            dir_title(std::path::Path::new("/home/user"), None),
+            Some("user".to_string())
+        );
+    }
+}

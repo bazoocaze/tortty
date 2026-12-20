@@ -6,9 +6,9 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tortty_core::config::{Bell, RestoreState};
+use tortty_core::config::RestoreState;
 use tortty_core::keymap::Action;
-use tortty_core::{Anchor, Span, Term};
+use tortty_core::{Span, Term};
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseScrollDelta};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -28,7 +28,7 @@ use crate::prof;
 use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
 use crate::search_session::SearchSession;
-use crate::session::{Mark, Presence, PumpOut, FLASH_DUR};
+use crate::session::{drop_sel_under_writes, log_sync, log_trace, Mark, Presence, PumpOut, Tab};
 
 mod event;
 
@@ -144,132 +144,12 @@ pub(crate) fn state_use(
 
 /// Bytes in hex (the socket's `keys` verb returns this to check the encoder).
 fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
     bytes
         .iter()
         .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
             let _ = write!(s, "{b:02x}");
             s
         })
-}
-
-/// One `?2026` transaction in the debug log: when it opened, how long it held
-/// the screen, and what it cleared/reset while holding it (`SyncTrace`).
-///
-/// The duration is the app's alone — the core has no clock — and it measures
-/// what the window cost *us*: the time between the read that opened it and the
-/// one that closed it. A window that opens and closes in a single read is
-/// therefore `0.0 ms` with `feeds 1`, which is the honest answer: the parser
-/// never held anything.
-/// The emulation's voice: what arrived and what the parser decided since the
-/// last drain, one line per event. The core only accumulates (bounded ring — a
-/// tab nobody watches forgets its oldest events and never stops).
-fn log_trace(term: &mut tortty_core::Term, who: &str) {
-    for ev in term.take_trace() {
-        log::line(log::Level::Info, "osc", &format!("{who} {}", ev.line()));
-    }
-}
-
-/// B80: a line the program wrote under the selection drops the selection
-/// whole — copying text the screen no longer shows is the failure this closes.
-/// One copy for both feeds: the front tab and the parked one share the rule.
-fn drop_sel_under_writes(tab: &mut Tab) {
-    if let Some(span) = tab.sel {
-        if tab.term.lines_written_under(&span) {
-            tab.sel = None;
-        }
-    }
-}
-
-fn log_sync(tab: &mut Tab, who: &str, view_before: usize, now: std::time::Instant) {
-    let view_now = tab.view_off;
-    if let Some(t) = tab.term.sync_open() {
-        if tab.sync_at.is_none() {
-            tab.sync_at = Some(now);
-            log::line(
-                log::Level::Info,
-                "sync",
-                &format!(
-                    "{who} CSI ?2026 begin — reads {}, {} B, view {view_before}, hist {}{}",
-                    t.feeds,
-                    t.bytes,
-                    tab.term.scrollback.len(),
-                    tally(t),
-                ),
-            );
-        }
-    }
-    for t in tab.term.take_sync_closed() {
-        // a window that opened and closed inside one read and did nothing the
-        // screen could feel (no byte written, no line pushed, no erase/reset —
-        // the read that opens it is not charged, so `bytes` alone proves
-        // nothing) is a frame wrapper, not an event: repeating it per frame is
-        // noise, not history
-        let structural = t.ed.iter().any(|c| *c > 0)
-            || t.home > 0
-            || t.stbm > 0
-            || t.alt > 0
-            || t.ris > 0
-            || t.decstr > 0;
-        if t.feeds <= 1 && t.bytes == 0 && t.hist == 0 && !structural {
-            continue;
-        }
-        let held = tab
-            .sync_at
-            .take()
-            .map_or(0.0, |at| now.duration_since(at).as_secs_f64() * 1000.0);
-        log::line(
-            log::Level::Info,
-            "sync",
-            &format!(
-                "{who} CSI ?2026 end — {held:.1} ms, reads {}, {} B, view {view_before}→{view_now}, \
-                 hist {}{}",
-                t.feeds,
-                t.bytes,
-                tab.term.scrollback.len(),
-                tally(&t),
-            ),
-        );
-    }
-}
-
-/// The counters of one window, in a fixed order so two lines can be diffed.
-///
-/// Only what the window actually carried is printed: eleven `×0` in every line
-/// is longer than the datum and hides the one counter that is not zero. An empty
-/// tally appends nothing at all, so a line that says `hist 12` and stops is a
-/// window that carried no clears.
-fn tally(t: &tortty_core::term::SyncTrace) -> String {
-    let mut out = String::new();
-    for (name, n) in [
-        ("ed0", t.ed[0]),
-        ("ed1", t.ed[1]),
-        ("ed2", t.ed[2]),
-        ("ed3", t.ed[3]),
-        ("el", t.el),
-        ("home", t.home),
-        ("stbm", t.stbm),
-        ("alt", t.alt),
-        ("ris", t.ris),
-        ("decstr", t.decstr),
-    ] {
-        if n > 0 {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            let _ = write!(out, "{name}×{n}");
-        }
-    }
-    if t.hist > 0 {
-        if !out.is_empty() {
-            out.push(',');
-        }
-        let _ = write!(out, " pushed {}", t.hist);
-    }
-    if out.is_empty() {
-        return out;
-    }
-    format!(" — {out}")
 }
 
 /// What a right click found on the grid: the picture the painter put on top and
@@ -366,213 +246,6 @@ struct NewTab<'a> {
     return_to: Option<u64>,
 }
 
-/// One tab: a terminal and the pty feeding it, plus the state that only makes
-/// sense while it is in front (view, selection, mouse drag).
-///
-/// The split matters because of F4: with N live tabs at once, each pty keeps
-/// reading; only what is "looking" (scrolling, selection) stays frozen in the
-/// tab that is not active.
-pub struct Tab {
-    /// Tab identity, monotonic and unique per run. The per-line damage
-    /// (A17/G17) stores per-line instances of the `Renderer`, so switching tabs
-    /// with the same geometry must not reuse any line — and an index will not
-    /// do: closing and opening a tab brings the index back, the identity not.
-    pub id: u64,
-    pub term: Term,
-    pub pty: Option<Pty>,
-    pub rx: Option<Receiver<Vec<u8>>>,
-    /// The tab that opened this one, when this one is a visit (the config editor):
-    /// closing it hands the view back to that tab instead of to the right
-    /// neighbour.
-    ///
-    /// The origin is its `id`, not its index: the removal that ends a visit moves
-    /// every index to the right of it, and a tab closed meanwhile moves the rest.
-    return_to: Option<u64>,
-    /// Lines scrolled into the history (0 = following the output).
-    pub view_off: usize,
-    /// Text selection, in absolute anchors.
-    pub sel: Option<Span>,
-    /// The selection being dragged is a **block** (`B5`): decided by Alt at the
-    /// press and kept for the whole drag, because the shape cannot change under
-    /// the hand that is drawing it.
-    pub sel_block: bool,
-    /// Anchor and pixel of the press: the drag only starts after 3 px.
-    pub press: Option<(Anchor, (f64, f64))>,
-    pub dragging: bool,
-    /// Last press on the grid and how many clicks it made: 2 selects the word,
-    /// 3 the line, 4 starts over.
-    pub click: Option<(Anchor, u8, std::time::Instant)>,
-    /// Accumulated row fraction from the wheel (a trackpad sends fractions).
-    pub scroll_frac: f32,
-    /// Travel still owed to a mouse-reporting child, in detents, per axis
-    /// (vertical, horizontal): the fraction that did not complete a notch yet
-    /// (`B40`). Separate from `scroll_frac` because that one is worth 3 lines a
-    /// notch and belongs to our own history.
-    pub child_frac: (f32, f32),
-    /// When the `?2026` window currently open was first seen. This is the only
-    /// clock the transaction gets: the core counts, the app times.
-    sync_at: Option<std::time::Instant>,
-    /// BELLs already handled (the `Term` counts them; the app decides what to play).
-    pub bells_seen: u32,
-    /// `OSC 9`/`777` already delivered (`M-K`): the toast fired and urgency
-    /// went out at drain time. Delivery is not acknowledgement — the badge
-    /// lives on `notifs_acked`.
-    pub notifs_seen: u32,
-    /// When each animated image of this tab is due (`B2`). Per tab because the
-    /// clock only runs for the tab on screen: a parked animation waits, it does
-    /// not jump six frames when you come back.
-    pub anim_due: std::collections::HashMap<u32, std::time::Instant>,
-    /// The alert mark of this tab (`M-K`): what the label's bell draws.
-    pub mark: Mark,
-    /// Title requested by OSC 0/2 (empty = derive from the cwd).
-    pub osc_title: String,
-    /// Temp file this tab reads (a viewer tab, `B81`): it dies with the tab —
-    /// the pager may keep reading while the tab lives, and nothing owes a file
-    /// to `/tmp` after that.
-    pub temp: Option<std::path::PathBuf>,
-}
-
-impl Tab {
-    fn new(cols: usize, rows: usize) -> Tab {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Tab {
-            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            term: Term::new(cols, rows),
-            pty: None,
-            rx: None,
-            return_to: None,
-            view_off: 0,
-            sel: None,
-            sel_block: false,
-            press: None,
-            dragging: false,
-            click: None,
-            scroll_frac: 0.0,
-            child_frac: (0.0, 0.0),
-            sync_at: None,
-            bells_seen: 0,
-            notifs_seen: 0,
-            anim_due: std::collections::HashMap::new(),
-            osc_title: String::new(),
-            temp: None,
-            mark: Mark::None,
-        }
-    }
-
-    /// The label draws the bell while the mark lives.
-    fn alert(&self) -> bool {
-        self.mark != Mark::None
-    }
-
-    /// The user is looking at this tab now: the mark echoes for `FLASH_DUR` and
-    /// goes. This is the whole acknowledgement — there is no key that dismisses,
-    /// and no floor protecting it from typing.
-    fn visited(&mut self, now: std::time::Instant) {
-        self.notifs_seen = self.term.notifs;
-        if self.mark == Mark::UntilVisit {
-            self.mark = Mark::Fading(now + FLASH_DUR);
-        }
-    }
-
-    /// B85: the view follows the screen. Entering the alternate screen stashes
-    /// the main grid, and the history behind it stops being what the user is
-    /// looking at; leaving takes the main screen back. Either flip puts the view
-    /// on the live screen — a `view_off` pointed at the other buffer's history
-    /// shows lines that are not there (measured 2026-11-27: `less` opened with
-    /// `view_off` 26 inherited from the history and the view sat on the shell
-    /// prompt behind the pager).
-    fn alt_flip(&mut self, alt_before: bool) {
-        if alt_before != self.term.in_alt_screen() {
-            self.view_off = 0;
-        }
-    }
-
-    /// Advances the seen counters and reports what the app owes the user.
-    /// One logic for the front tab and the parked ones: the **presence** decides
-    /// the mark, and the sender never does.
-    fn pump(&mut self, bell: Bell, presence: Presence, out: &mut PumpOut) {
-        let bells = self.term.bells;
-        while self.bells_seen != bells {
-            self.bells_seen = self.bells_seen.wrapping_add(1);
-            match bell {
-                // the owner's rule: `audible` is a sound, `none` throws the BEL
-                // away, and only `visual` makes it a notification
-                Bell::None => {},
-                Bell::Audible => {
-                    out.beeps += 1;
-                    log::line(log::Level::Info, "notif", "BEL audible — beep");
-                },
-                Bell::Visual => {
-                    self.term
-                        .push_notification(tortty_core::notif::Source::Bell);
-                    log::line(log::Level::Info, "notif", "BEL visual — notification");
-                    self.raise(presence, out);
-                },
-            }
-        }
-        let notifs = self.term.notifs;
-        while self.notifs_seen != notifs {
-            self.notifs_seen = self.notifs_seen.wrapping_add(1);
-            // every notification the wire delivered, with who sent it and what
-            // it said — this is the arrival, `raise` is only what we made of it
-            let news = self.term.notifications.entries().next().map(|n| {
-                format!(
-                    "{} id={} {:?} {:?}",
-                    n.source.name(),
-                    n.id.as_deref().unwrap_or("-"),
-                    n.shade,
-                    n.label()
-                )
-            });
-            log::line(
-                log::Level::Info,
-                "notif",
-                news.as_deref().unwrap_or("count moved, empty list"),
-            );
-            self.raise(presence, out);
-        }
-    }
-
-    /// One notification arrived. Where the user is decides what it becomes, and
-    /// the same two lifetimes serve every source.
-    fn raise(&mut self, presence: Presence, out: &mut PumpOut) {
-        if presence.watched() {
-            // already looking: an echo, not a demand
-            self.mark = Mark::Fading(std::time::Instant::now() + FLASH_DUR);
-            return;
-        }
-        self.mark = Mark::UntilVisit;
-        if !presence.window_focused {
-            out.urgency = true;
-        }
-    }
-
-    /// Tab name: OSC 0/2 wins, else the shell cwd, else the default.
-    fn title(&self) -> String {
-        if !self.osc_title.is_empty() {
-            return self.osc_title.clone();
-        }
-        match self.cwd_name() {
-            Some(cwd) => cwd,
-            None => "tortty".to_string(),
-        }
-    }
-
-    /// `basename` of the child process cwd (`/proc/<pid>/cwd`) — `~` at home and
-    /// `/` at the root; nothing without a directory.
-    fn cwd_name(&self) -> Option<String> {
-        let cwd = self.cwd()?;
-        dir_title(&cwd, platform::home().as_deref())
-    }
-
-    /// cwd of what is running **in front** of the pty: the shell may have
-    /// launched `vim`/`mc`, and their cwd is what the next tab should inherit
-    /// (the last descendant of the shell is the one in front).
-    fn cwd(&self) -> Option<std::path::PathBuf> {
-        tab_cwd(self.pty.as_ref(), self.term.cwd.as_deref())
-    }
-}
-
 /// Name being edited on the card (I8).
 struct Rename {
     /// Logical index of the workspace.
@@ -616,7 +289,7 @@ impl Workspace {
 /// card says exactly that (`B8`), read from the marks instead of remembered: a
 /// tab that notified while it was watched echoes for `FLASH_DUR` and never
 /// reaches `UntilVisit`, so "I was looking" does not light the card.
-fn card_alert<'a>(tabs: impl IntoIterator<Item = &'a Tab>) -> bool {
+pub(crate) fn card_alert<'a>(tabs: impl IntoIterator<Item = &'a Tab>) -> bool {
     tabs.into_iter().any(|t| t.mark == Mark::UntilVisit)
 }
 
@@ -5245,53 +4918,6 @@ fn dump_tab(t: &Tab, ativa: bool) -> Vec<String> {
         out.push(t.term.row_text(y).trim_end().to_string());
     }
     out
-}
-
-/// cwd for the next tab: `/proc` answers where the program in front really is,
-/// `OSC 7` only where the shell thinks it is — so `/proc` wins and the shell's
-/// word is the last resort (a container, a stricter mount, a process tree the
-/// walk missed). A path that is no longer a directory is not a cwd: spawning a
-/// tab there would fail after the decision.
-/// The directory the tab is in: the cwd of what runs in front of its pty, with
-/// the `OSC 7` the program announced as the fallback (`B39` will make that the
-/// first candidate).
-///
-/// The `/proc` half only answers **while the child lives**, which is why
-/// `App::exiting` reads the layout before the hangup (`B51`): a tab read after
-/// the farewell has no directory left to give.
-fn tab_cwd(pty: Option<&Pty>, from_osc: Option<&str>) -> Option<std::path::PathBuf> {
-    let from_proc = pty.and_then(Pty::child_pid).and_then(platform::child_cwd);
-    prefer_cwd(from_proc, from_osc)
-}
-
-fn prefer_cwd(
-    from_proc: Option<std::path::PathBuf>,
-    from_osc: Option<&str>,
-) -> Option<std::path::PathBuf> {
-    if from_proc.is_some() {
-        return from_proc;
-    }
-    let path = std::path::PathBuf::from(from_osc?);
-    path.is_dir().then_some(path)
-}
-
-/// The title a directory earns: `~` at home — the username says nothing about
-/// where you are — `/` at the root, and the last component anywhere else. The home
-/// is compared as a `Path`, so a trailing slash does not hide it, and a sibling
-/// whose name starts with the same letters (`/home/user2`) is a different directory.
-fn dir_title(cwd: &std::path::Path, home: Option<&std::path::Path>) -> Option<String> {
-    if home.is_some_and(|h| cwd == h) {
-        return Some("~".to_string());
-    }
-    if cwd.parent().is_none() {
-        return Some("/".to_string());
-    }
-    let name = tortty_core::term::sanitize_title(&cwd.file_name()?.to_string_lossy());
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
 }
 
 /// The order in which a saved layout is rebuilt: the workspaces that are not in
