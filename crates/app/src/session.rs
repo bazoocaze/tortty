@@ -519,7 +519,7 @@ struct Rename {
 
 /// A set of tabs with a name of its own (I5).
 ///
-/// The workspace in front lives in [`App::tabs`]/[`App::active`]; the others
+/// The workspace in front lives in [`Session`]'s `tabs`/`active`; the others
 /// stay whole here (live pty, grid of their own), and switching workspace is a
 /// `mem::swap` of the contents — no copying a term and no killing a process.
 struct Workspace {
@@ -565,38 +565,38 @@ pub(crate) struct Session {
     eof: bool,
 }
 
-/// O que um drain deve ao App: o componente não tem renderer, janela, toast
-/// nem clipboard. `None`/false = nada a fazer.
+/// What one drain owes the App: the component has no renderer, window, toast
+/// or clipboard. `None`/false = nothing to do.
 #[derive(Default)]
 pub(crate) struct DrainOut {
-    /// `theme_dirty` foi baixado neste feed: o App aplica no renderer.
+    /// `theme_dirty` was cleared in this feed: the App applies it to the renderer.
     pub(crate) theme: Option<tortty_core::config::Theme>,
-    /// O título OSC do tab ativo mudou: `sync_title` antes do pump (como hoje).
+    /// The active tab's OSC title changed: `sync_title` before the pump (as today).
     pub(crate) title: bool,
     pub(crate) beeps: u32,
     pub(crate) urgency: bool,
-    /// O tab ativo realimentou: `sync_title` depois do pump (como hoje).
+    /// The active tab was fed again: `sync_title` after the pump (as today).
     pub(crate) refresh_title: bool,
-    /// `take_refused()` do feed: vira toast "Image refused".
+    /// `take_refused()` from the feed: becomes the "Image refused" toast.
     pub(crate) refused: Option<&'static str>,
-    /// `take_clipboard()` do feed: o App aplica no `Clip`.
+    /// `take_clipboard()` from the feed: the App applies it to the `Clip`.
     pub(crate) clipboard: Option<tortty_core::term::ClipboardOp>,
-    /// `Some(novo)` só quando o feed do tab ativo pede recomputar o SGR 5.
+    /// `Some(new)` only when the active tab's feed asks to recompute SGR 5.
     pub(crate) blink_text: Option<bool>,
 }
 
-/// O que uma tecla no campo de rename pediu.
+/// What a key in the rename field asked for.
 pub(crate) struct RenameKeyOut {
-    /// A tecla é do campo (o child não a vê).
+    /// The key belongs to the field (the child does not see it).
     pub(crate) consumed: bool,
-    /// O texto/estado mudou e o App deve chamar `redraw()`.
+    /// The text/state changed and the App must call `redraw()`.
     pub(crate) redraw: bool,
 }
 
 pub(crate) enum CloseOut {
-    /// Ainda há tab em frente: o App aplica size/título/redraw.
+    /// There is still a tab in front: the App applies size/title/redraw.
     Landed,
-    /// A aba era a última do workspace e `drop_empty_workspace` decidiu.
+    /// The tab was the last of its workspace and `drop_empty_workspace` decided.
     Workspace(WorkspaceOut),
 }
 
@@ -633,7 +633,7 @@ impl Session {
     }
 }
 
-/// Vista de um workspace lógico, na ordem em que as cards o mostram.
+/// A view of one logical workspace, in the order the cards show them.
 pub(crate) struct WorkspaceRef<'a> {
     pub(crate) name: &'a str,
     pub(crate) tabs: &'a [Tab],
@@ -646,11 +646,11 @@ impl WorkspaceRef<'_> {
     }
 }
 
-/// O que a saída de uma aba/workspace pede ao App depois do trabalho estrutural.
+/// What closing a tab/workspace asks the App for after the structural work.
 pub(crate) enum WorkspaceOut {
-    /// Era o último workspace: `App::exiting = true` (não desenha).
+    /// It was the last workspace: `App::exiting = true` (no draw).
     Exited,
-    /// Outro workspace ocupou o slot: o App deve rodar `after_ws_change()`.
+    /// Another workspace took the slot: the App must run `after_ws_change()`.
     Changed,
 }
 
@@ -760,9 +760,9 @@ impl Session {
     }
 
     /// Closes a workspace with all of its tabs.
-    pub(crate) fn close_workspace(&mut self, i: usize) -> WorkspaceOut {
+    pub(crate) fn close_workspace(&mut self, i: usize) -> Option<WorkspaceOut> {
         if i >= self.ws_count() {
-            return WorkspaceOut::Changed;
+            return None;
         }
         if i == self.ws_idx {
             for t in &mut self.tabs {
@@ -775,7 +775,7 @@ impl Session {
                 }
             }
             self.tabs.clear();
-            return self.drop_empty_workspace();
+            return Some(self.drop_empty_workspace());
         }
         let slot = if i < self.ws_idx { i } else { i - 1 };
         let mut w = self.parked.remove(slot);
@@ -787,7 +787,7 @@ impl Session {
         if i < self.ws_idx {
             self.ws_idx -= 1;
         }
-        WorkspaceOut::Changed
+        Some(WorkspaceOut::Changed)
     }
 
     /// The workspace in front lost its tabs: the one that takes the place is the
@@ -1117,15 +1117,22 @@ impl Session {
 }
 
 impl Session {
+    /// What the core needs before a `feed` and only the app knows: what time
+    /// it is (the core has no clock) and the `133;D` floor (`B74`), straight
+    /// from the config in force. Takes the values, not the
+    /// app: the caller already holds the tab mutably.
     fn sync_cmd_clock(term: &mut tortty_core::Term, now_ms: u64, shell_notify_secs: u64) {
         term.now_ms = now_ms;
         term.shell_notify_secs = shell_notify_secs;
     }
 
+    /// The two values `sync_cmd_clock` needs, read once per drain.
     fn cmd_clock(&self, shell_notify_secs: u64) -> (u64, u64) {
         (self.boot.elapsed().as_millis() as u64, shell_notify_secs)
     }
 
+    /// Non-blocking read of a tab's pty channel. Shared by the front drain
+    /// and the parked one (`M-K` feeds tabs nobody looks at).
     fn read_pty(rx: Option<&Receiver<Vec<u8>>>) -> (Vec<u8>, bool) {
         let mut bytes: Vec<u8> = Vec::new();
         let mut eof = false;
@@ -1284,6 +1291,13 @@ impl Session {
         out
     }
 
+    /// Feeds the parked workspaces (`M-K`): a notification in workspace 3 has
+    /// to fire while workspace 1 is in front, and the pty produces whether
+    /// anybody looks. Feed only — no title, blink or draw belongs to a parked
+    /// tab. The view still follows the output so the switch back lands where
+    /// it would have; toasts stay with the foreground tab, badges with whoever
+    /// owns them. Mirrors the signal half of `drain_tab` through the same
+    /// `pump` (hence no second formula for who owes what).
     pub(crate) fn drain_parked(
         &mut self,
         bell: Bell,
@@ -1839,11 +1853,12 @@ mod tests {
         s.ws_name = "c".into();
         s.parked = vec![workspace("a"), workspace("b"), workspace("d")];
         s.ws_idx = 2;
-        assert!(matches!(s.close_workspace(1), WorkspaceOut::Changed));
+        assert!(matches!(s.close_workspace(1), Some(WorkspaceOut::Changed)));
         let names: Vec<&str> = s.workspaces().map(|w| w.name).collect();
         assert_eq!(names, vec!["a", "c", "d"]);
         assert_eq!(s.ws_idx(), 1);
-        assert!(matches!(s.close_workspace(2), WorkspaceOut::Changed));
+        assert!(matches!(s.close_workspace(2), Some(WorkspaceOut::Changed)));
+        assert!(s.close_workspace(2).is_none());
         let names: Vec<&str> = s.workspaces().map(|w| w.name).collect();
         assert_eq!(names, vec!["a", "c"]);
         assert_eq!(s.ws_idx(), 1);

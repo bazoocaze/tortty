@@ -3535,8 +3535,9 @@ impl App {
             self.copy_exit();
         }
         match self.session.close_workspace(i) {
-            WorkspaceOut::Exited => self.exiting = true,
-            WorkspaceOut::Changed => self.after_ws_change(),
+            Some(WorkspaceOut::Exited) => self.exiting = true,
+            Some(WorkspaceOut::Changed) => self.after_ws_change(),
+            None => {},
         }
     }
 
