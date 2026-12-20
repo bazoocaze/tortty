@@ -132,45 +132,6 @@ fn shift_takes_every_button_back_from_a_child_that_holds_the_mouse() {
     assert!(!escapes_child(MIDDLE, false, true));
 }
 
-/// The hover tint lives on the chrome's reaction to motion: a frame is
-/// asked for exactly when the pointer moves *onto* or *off* a button —
-/// never for motion inside one button, and never for the grid alone.
-#[test]
-fn the_hover_frame_follows_the_pointer_crossing_a_button() {
-    use crate::chrome::Hit;
-    let grid = Hit::Grid;
-    let (tab0, tab1, card0) = (Hit::Tab(0), Hit::Tab(1), Hit::Card(0));
-    // crossing onto a button, and from one button to another
-    assert!(hover_draws(grid, tab0));
-    assert!(hover_draws(grid, card0));
-    assert!(hover_draws(grid, Hit::Divider), "the divider brightens");
-    assert!(hover_draws(Hit::Divider, grid), "and dims back");
-    assert!(hover_draws(tab0, tab1), "a different button is a change");
-    assert!(hover_draws(tab0, card0));
-    // leaving: the tint must come back off
-    assert!(hover_draws(tab0, grid));
-    // motion the chrome does not paint
-    assert!(!hover_draws(grid, Hit::Bar));
-    assert!(!hover_draws(Hit::Scrollbar, grid));
-    // inside the same button: same answer, same tint, no frame
-    assert!(!hover_draws(tab0, tab0));
-}
-
-/// `B82`: a row of the open menu is a button — the pointer entering it,
-/// leaving it and stepping to the next row all repaint, and the box's own
-/// padding is not a row.
-#[test]
-fn the_menu_row_repaints_like_a_button() {
-    use crate::chrome::Hit;
-    let (row0, row1) = (Hit::MenuRow(0), Hit::MenuRow(1));
-    assert!(hover_draws(Hit::Menu, row0));
-    assert!(hover_draws(row0, Hit::Menu));
-    assert!(hover_draws(row0, row1), "the next row is another tint");
-    // and the menu takes the pointer from the chrome under it
-    assert!(hover_draws(Hit::Tab(0), row0));
-    assert!(!hover_draws(row0, row0));
-}
-
 #[test]
 fn a_legacy_workspace_name_is_dropped_on_restore() {
     // what the old default wrote, for the workspace it numbered

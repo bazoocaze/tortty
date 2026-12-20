@@ -17,9 +17,7 @@ use crate::prof;
 use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
 
-use super::{
-    debug_read_only, hover_draws, notice_config, App, Mark, UserEvent, BLINK_MS, FLASH_DUR,
-};
+use super::{debug_read_only, notice_config, App, Mark, UserEvent, BLINK_MS, FLASH_DUR};
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -217,10 +215,9 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorLeft { .. } => {
                 // nothing is hovered with the pointer gone, and a drag whose
                 // release lands outside would run on under a still pointer
-                let was = self.chrome_hover;
-                self.chrome_hover = crate::chrome::Hit::Grid;
-                self.release_chrome_drags();
-                if hover_draws(was, crate::chrome::Hit::Grid) {
+                let frame = self.chrome.pointer_left();
+                self.update_divider_cursor();
+                if frame {
                     self.ask_frame();
                 }
             },

@@ -143,11 +143,6 @@ const BLINK_MS: u64 = 500;
 /// watching keeps its mark until they visit it (`Mark`).
 const FLASH_DUR: Duration = Duration::from_millis(800);
 
-/// One card per this long while a drag holds the pointer in the band below the
-/// last card (`B55`). Long enough to read the list walking, short enough not to
-/// feel stuck; a per-frame step would cross eight workspaces in 130 ms.
-const CARD_WALK: Duration = Duration::from_millis(500);
-
 /// Slot, in `parked`, of the workspace that takes the place of the one in front
 /// when it closes (`B62`).
 ///
@@ -747,27 +742,6 @@ pub struct App {
     attention_asked: bool,
     /// Logical index of the workspace in front, in `0..ws_count()`.
     ws_idx: usize,
-    /// Tab pressed on the bar, to drag and reorder (I10): index and the x of
-    /// the press, so the drag only starts after actually moving.
-    bar_press: Option<(usize, f64)>,
-    /// Card being dragged on the sidebar: the logical index it sits at now and
-    /// the pixel of the press (`B49`). The press point travels with it, like
-    /// `bar_press` does, so the 3 px threshold is not spent again by every
-    /// motion event.
-    card_press: Option<(usize, (f64, f64))>,
-    /// Dragging the scrollbar (`M-M`): the press started on the strip, so the
-    /// motion belongs to the view and not to the selection.
-    scroll_drag: bool,
-    /// Dragging the divider between the sidebar and the grid (`B101`): the
-    /// sidebar takes the pointer's cell width while this is on.
-    divider_drag: bool,
-    /// `B101`: the width the pointer asks for, in cells, not yet applied. The
-    /// motion event only marks it; the frame applies it once, with the latest
-    /// mark — one reflow per frame, not one per motion event queued.
-    divider_want: Option<usize>,
-    /// Sidebar width in cells (`B101`): `SIDE_DEFAULT` until the owner drags
-    /// the divider, remembered in `window.json` and fitted to the window.
-    side_cols: usize,
     /// Last key eaten by a local shortcut: its release does not go to the
     /// child (the kitty protocol reports releases, and an eaten shortcut must
     /// not become `CSI ...:3u`).
@@ -784,8 +758,6 @@ pub struct App {
     last_search: Option<LastSearch>,
     /// The copy-mode state (`B76`), while it lasts. `None` = normal.
     copy: Option<CopyMode>,
-    /// Instant of the last card click, for the double click (I8).
-    card_click: Option<(usize, std::time::Instant)>,
     /// Last wheel turn handled on the bar (instant and direction). X11 sends
     /// **two** events per notch (press and release), and without this one notch
     /// switches tab and the second undoes it.
@@ -793,20 +765,9 @@ pub struct App {
     /// Travel still owed to the bar, in detents: the fraction of a notch a
     /// touchpad sent that has not become a tab change yet (2026-11-07).
     bar_frac: f32,
-    /// First card shown in the sidebar (`B42`): the list is drawn from here, and
-    /// the wheel over the column walks it. Without it a workspace past the bottom
-    /// of the window exists and cannot be reached by the mouse.
-    card_off: usize,
     /// Travel still owed to the card list, in detents (a touchpad fraction), for
     /// the same reason as `bar_frac`.
     card_frac: f32,
-    /// When the drag last walked the card list by itself (`B55`): `Some` while
-    /// the pointer rests in a band at one end of the column, and the instant is
-    /// the last automatic step — so `CARD_WALK` later it steps again.
-    card_walk: Option<std::time::Instant>,
-    /// Which way the band walks: `1` down from the bottom row, `-1` up from the
-    /// top one.
-    card_walk_dir: i64,
     /// Workspaces and tabs to reopen, read from the state file before the first
     /// tab is born (`M-I`). `None` = open one tab, as always.
     restore: Option<crate::state::Layout>,
@@ -822,19 +783,6 @@ pub struct App {
     mods: ModifiersState,
     /// Last mouse position in physical pixels (the base of `cell_at`).
     cursor_px: (f64, f64),
-    /// What the pointer last stood on (`chrome::Hit`), kept so the chrome can
-    /// react to motion alone: an inactive tab or card tints under the pointer.
-    /// Updated on every move, and the *change* is what asks for the frame —
-    /// motion itself never redraws.
-    chrome_hover: crate::chrome::Hit,
-    /// Button currently held, to report release/motion with it.
-    held: Option<u8>,
-    /// The press was consumed by chrome drawn over the grid — the toast or the
-    /// status chip (`B47`) — so the release that ends that same gesture is not
-    /// reported to the child. Without it a child holding the mouse (`?1000`)
-    /// receives a release it never saw a press for, which lands in its input as
-    /// a stray `CSI < … m`.
-    press_ours: bool,
     clip: Clip,
     /// Wakes the loop when pty data arrives (the child is born after the
     /// window, when the grid is already the final one).
@@ -926,29 +874,16 @@ impl App {
             ws_name: String::new(),
             parked: Vec::new(),
             ws_idx: 0,
-            bar_press: None,
-            card_press: None,
-            scroll_drag: false,
-            divider_drag: false,
-            divider_want: None,
-            side_cols: crate::chrome::SIDE_DEFAULT,
             consumed: None,
             rename: None,
-            card_click: None,
             bar_wheel: None,
             bar_frac: 0.0,
-            card_off: 0,
             card_frac: 0.0,
-            card_walk: None,
-            card_walk_dir: 1,
             restore: None,
             owner: None,
             wheel_pair: None,
             mods: ModifiersState::empty(),
             cursor_px: (0.0, 0.0),
-            chrome_hover: crate::chrome::Hit::Grid,
-            held: None,
-            press_ours: false,
             clip: Clip::new(),
             wake: None,
             spawned: false,
@@ -1117,7 +1052,7 @@ impl App {
                     ativa: true,
                     alert: card_alert(&self.tabs),
                     progress: self.tabs[self.active].term.progress,
-                    hover: self.chrome_hover == crate::chrome::Hit::Card(i),
+                    hover: self.chrome.hover() == crate::chrome::Hit::Card(i),
                 });
             } else {
                 let slot = if i < self.ws_idx { i } else { i - 1 };
@@ -1128,7 +1063,7 @@ impl App {
                     ativa: false,
                     alert: card_alert(&w.tabs),
                     progress: w.tabs[w.active].term.progress,
-                    hover: self.chrome_hover == crate::chrome::Hit::Card(i),
+                    hover: self.chrome.hover() == crate::chrome::Hit::Card(i),
                 });
             }
         }
@@ -1139,7 +1074,7 @@ impl App {
     /// `side_cols` cells and the divider one more (`B101`).
     fn side_w(&self, cw: f32) -> f32 {
         if self.ws_count() > 1 {
-            cw * (self.side_cols as f32 + 1.0)
+            cw * (self.chrome.side_cols() as f32 + 1.0)
         } else {
             0.0
         }
@@ -1203,7 +1138,7 @@ impl App {
                 ativa: i == self.active,
                 progress: t.term.progress,
                 alert: t.alert(),
-                hover: self.chrome_hover == crate::chrome::Hit::Tab(i),
+                hover: self.chrome.hover() == crate::chrome::Hit::Tab(i),
             })
             .collect()
     }
@@ -1266,14 +1201,6 @@ impl App {
     /// rects come from the same layout the bar is drawn from).
     fn tab_at(&self, px: f64, py: f64) -> Option<usize> {
         self.chrome_layout().tab_at(px, py)
-    }
-
-    /// Workspace under the cursor, if it is on the sidebar (`I9`).
-    ///
-    /// The walk strip below the last card names no card: it is the place a drag
-    /// scrolls from (`B55`), and the layout simply has no slot there.
-    fn card_at(&self, px: f64, py: f64) -> Option<usize> {
-        self.chrome_layout().card_at(px, py)
     }
 
     /// The pointer is on the open menu's box but not on one of its rows (`B82`):
@@ -1679,33 +1606,25 @@ impl App {
             self.chrome_metrics(),
             &specs,
             self.ws_count(),
-            self.card_off,
+            self.chrome.card_off(),
         )
-    }
-
-    /// Walks the sidebar card list by `delta` cards, clamped to it (`B42`).
-    fn scroll_cards(&mut self, delta: i64) {
-        let max = self.ws_count().saturating_sub(self.cards_visible());
-        let at = (self.card_off as i64 + delta).clamp(0, max as i64);
-        #[allow(clippy::cast_sign_loss)] // clamped to `0..=max` above
-        let at = at as usize;
-        if at != self.card_off {
-            self.card_off = at;
-            self.redraw();
-        }
     }
 
     /// Steps the list once when the drag has rested in the band long enough
     /// (`B55`), and answers when the next step is due — `None` when no drag is
     /// walking, so the loop has nothing to wake up for.
     fn card_walk_tick(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
-        let at = self.card_walk?;
-        if now.duration_since(at) >= CARD_WALK {
-            self.card_walk = Some(now);
-            self.scroll_cards(self.card_walk_dir);
+        let was = self.chrome.card_off();
+        let (next, due) = self
+            .chrome
+            .card_walk_tick(now, self.ws_count(), self.cards_visible());
+        if self.chrome.card_off() != was {
+            self.redraw();
+        }
+        if due {
             self.ask_frame();
         }
-        self.card_walk.map(|at| at + CARD_WALK)
+        next
     }
 
     /// `B2`: the animation clock. The core holds the frames and the gaps; this
@@ -1758,59 +1677,6 @@ impl App {
             self.ask_frame();
         }
         wake
-    }
-
-    /// The strip at each end of the column where a drag walks the list (`B55`):
-    /// the free row below the cards walks down, the bar's row and the first card
-    /// row walk up.
-    ///
-    /// The bottom one is a place of its own — no card is drawn there — so pushing
-    /// the pointer past the last card scrolls, and being **on** a card still
-    /// means "drop it here". Above the first card there is no such room (the
-    /// cards start at the top of the column), so the walk up takes the first
-    /// card's top row too, and everything above it, up to the window's edge:
-    /// a hand that drags to the top of the window finds it.
-    fn card_band(&self, x: f64, y: f64) -> Option<i64> {
-        let (cw, ch, pad) = self.cell_metrics();
-        let side = f64::from(self.side_w(cw));
-        if side <= 0.0
-            || self.card_press.is_none()
-            || x < f64::from(pad)
-            || x >= f64::from(pad) + side
-        {
-            return None;
-        }
-        let top = f64::from(pad) + f64::from(self.bar_h(ch));
-        let cards_end = top + self.cards_visible() as f64 * f64::from(ch) * 2.4;
-        if y >= cards_end {
-            return (self.card_off + self.cards_visible() < self.ws_count()).then_some(1);
-        }
-        if y < top + f64::from(ch) {
-            return (self.card_off > 0).then_some(-1);
-        }
-        None
-    }
-
-    /// Keeps the offset inside the list: closing a workspace or growing the
-    /// window can leave it past the end (`B42`).
-    fn clamp_cards(&mut self) {
-        if self.tabs.is_empty() {
-            self.card_off = 0;
-            return;
-        }
-        let max = self.ws_count().saturating_sub(self.cards_visible());
-        self.card_off = self.card_off.min(max);
-    }
-
-    /// Scrolls the list the least it takes to put card `i` in it (`B42`):
-    /// switching workspace by keyboard must not leave the card out of sight.
-    fn reveal_card(&mut self, i: usize) {
-        let n = self.cards_visible();
-        if i < self.card_off {
-            self.card_off = i;
-        } else if i >= self.card_off + n {
-            self.card_off = i + 1 - n;
-        }
     }
 
     /// URI of the cell under the pointer, in the visible grid: what the child
@@ -2063,10 +1929,9 @@ impl App {
         // under the pointer): re-answer what the pointer stands on, and a
         // *changed* answer asks for the frame — motion itself never redraws
         let now = self.chrome_hit();
-        if hover_draws(self.chrome_hover, now) {
+        if self.chrome.set_hover(now) {
             self.ask_frame();
         }
-        self.chrome_hover = now;
         self.update_divider_cursor();
         // the open menu's lit row follows the pointer (`B82`): the row under it,
         // nothing while it stands on the box's gutter or on a row that cannot be
@@ -2076,22 +1941,22 @@ impl App {
             self.ask_frame();
         }
         // the divider owns the motion while it is being dragged (`B101`)
-        if self.divider_drag {
+        if self.chrome.divider_dragging() {
             self.divider_drag_to(x);
             return;
         }
         // the scrollbar owns the motion while it is being dragged
-        if self.scroll_drag {
+        if self.chrome.scroll_dragging() {
             self.scroll_to_y(y);
             return;
         }
         // a drag on the sidebar reorders the workspaces (`B49`), on the bar the
         // tabs (I10), and on the grid it is selection
-        if self.card_press.is_some() {
+        if self.chrome.card_pressing() {
             self.card_drag(x, y);
             return;
         }
-        if self.bar_press.is_some() {
+        if self.chrome.bar_pressing() {
             self.bar_drag();
             return;
         }
@@ -2105,8 +1970,8 @@ impl App {
         }
         match self.tabs[self.active].term.mouse_mode {
             // 1002: motion only with a button held
-            2 if self.held.is_some() => {
-                if let Some(b) = self.held {
+            2 if self.chrome.held().is_some() => {
+                if let Some(b) = self.chrome.held() {
                     self.report_mouse(b, true, true);
                 }
             },
@@ -2124,12 +1989,12 @@ impl App {
         };
         // a press we consumed takes its own release with it: the child must not
         // see the end of a gesture it never saw the start of
-        if state == ElementState::Released && std::mem::take(&mut self.press_ours) {
+        if state == ElementState::Released && self.chrome.take_press_ours() {
             return;
         }
         if state == ElementState::Pressed {
             self.blink_reset();
-            self.press_ours = false;
+            self.chrome.set_press_ours(false);
         }
         // what the pointer is standing on, in the order the drawing stacks it
         // (`chrome::Scene::hit`, the one place that order is written)
@@ -2155,7 +2020,7 @@ impl App {
             if self.chrome.drop_toast() {
                 self.ask_frame();
             }
-            self.press_ours = true;
+            self.chrome.set_press_ours(true);
             return;
         }
         // a context menu: right button. Which one, and whether the press is even
@@ -2163,7 +2028,7 @@ impl App {
         // may have asked for the mouse, over the sidebar and the bar it never did
         if btn == crate::mouse::RIGHT && state == ElementState::Pressed && self.open_menu(hit) {
             // a press we consumed takes its own release with it
-            self.press_ours = true;
+            self.chrome.set_press_ours(true);
             return;
         }
         // `Shift` is the escape from a child that holds the mouse (`B88`): it
@@ -2175,7 +2040,7 @@ impl App {
         // button, and its release ends it even with the modifier already up.
         let escape = escapes_child(btn, self.mods.shift_key(), self.mods.alt_key());
         if btn == crate::mouse::LEFT
-            && ((state == ElementState::Pressed && escape && self.held.is_none())
+            && ((state == ElementState::Pressed && escape && self.chrome.held().is_none())
                 || (state == ElementState::Released && self.tabs[self.active].dragging))
         {
             self.select_input(state, button, hit);
@@ -2184,10 +2049,10 @@ impl App {
         if btn == crate::mouse::MIDDLE
             && state == ElementState::Pressed
             && escape
-            && self.held.is_none()
+            && self.chrome.held().is_none()
         {
             self.select_input(state, button, hit);
-            self.press_ours = true;
+            self.chrome.set_press_ours(true);
             return;
         }
         if self.tabs[self.active].term.mouse_mode == 0 {
@@ -2205,17 +2070,21 @@ impl App {
                 match hit {
                     crate::chrome::Hit::Card(i) => {
                         self.press_card(i);
-                        self.held = None;
+                        self.chrome.set_held(None);
                         return;
                     },
                     crate::chrome::Hit::Tab(i) => {
                         self.press_tab(i);
-                        self.held = None;
+                        self.chrome.set_held(None);
                         return;
                     },
                     crate::chrome::Hit::Divider => {
-                        self.divider_drag = btn == crate::mouse::LEFT;
-                        self.held = None;
+                        if btn == crate::mouse::LEFT {
+                            self.chrome.start_divider_drag();
+                        } else {
+                            let _ = self.chrome.release_drags();
+                        }
+                        self.chrome.set_held(None);
                         self.update_divider_cursor();
                         return;
                     },
@@ -2224,7 +2093,7 @@ impl App {
                 // F19: the app draws live; a click on the history only makes
                 // sense after going back to it
                 self.tabs[self.active].view_off = 0;
-                self.held = Some(btn);
+                self.chrome.set_held(Some(btn));
                 self.report_mouse(btn, true, false);
             },
             ElementState::Released => {
@@ -2232,7 +2101,7 @@ impl App {
                 // and the only one it reaches: the chrome drags end here as
                 // well (`B92`)
                 self.release_chrome_drags();
-                let b = self.held.take().unwrap_or(btn);
+                let b = self.chrome.take_held(btn);
                 self.report_mouse(b, false, false);
             },
         }
@@ -2257,7 +2126,10 @@ impl App {
                 return;
             }
             // up (positive) goes back one card, like the history above
-            self.scroll_cards(-i64::from(n));
+            let (ws, vis) = (self.ws_count(), self.cards_visible());
+            if self.chrome.scroll_cards(-i64::from(n), ws, vis) {
+                self.redraw();
+            }
             return;
         }
         // the wheel on the tab bar cycles through them (I11); on the grid it
@@ -2437,17 +2309,10 @@ impl App {
     /// used by both mouse paths — the card is chrome and does not go silent
     /// because the child asked for the mouse (`?1000/1002/1003`).
     fn press_card(&mut self, i: usize) {
-        self.bar_press = None;
-        // the drag starts from here (`B49`); it only moves after 3 px, so the
-        // double click that renames is never a drag by accident
-        self.card_press = Some((i, self.cursor_px));
-        self.card_walk = None;
-        let double = self
-            .card_click
-            .is_some_and(|(j, when)| j == i && when.elapsed().as_millis() < 400);
-        self.card_click = Some((i, std::time::Instant::now()));
-        if double {
-            self.card_click = None;
+        if self
+            .chrome
+            .press_card(i, self.cursor_px, std::time::Instant::now())
+        {
             self.start_rename(i);
         } else {
             self.select_workspace(i);
@@ -2457,9 +2322,7 @@ impl App {
     /// A press on the tab bar: switches tab (it does not select text) and keeps
     /// the press for the reorder drag (`I10`). Same rule as `press_card`.
     fn press_tab(&mut self, i: usize) {
-        self.card_press = None;
-        self.card_walk = None;
-        self.bar_press = Some((i, self.cursor_px.0));
+        self.chrome.press_tab(i, self.cursor_px.0);
         self.select_tab(i);
         self.tabs[self.active].dragging = false;
         self.tabs[self.active].press = None;
@@ -2471,11 +2334,7 @@ impl App {
     /// it — two arms of two functions, which had already drifted apart and
     /// left a tab being reordered by motion with the button up (`B92`).
     fn release_chrome_drags(&mut self) {
-        self.bar_press = None;
-        self.card_press = None;
-        self.card_walk = None;
-        self.scroll_drag = false;
-        self.divider_drag = false;
+        self.chrome.release_drags();
         self.update_divider_cursor();
     }
 
@@ -2505,19 +2364,19 @@ impl App {
                     },
                     // a press on the scrollbar drags the view, not the text
                     Hit::Scrollbar => {
-                        self.scroll_drag = true;
+                        self.chrome.start_scroll_drag();
                         self.scroll_to_y(self.cursor_px.1);
                         return;
                     },
                     // `B101`: a press on the divider resizes the sidebar
                     Hit::Divider => {
-                        self.divider_drag = true;
+                        self.chrome.start_divider_drag();
                         self.update_divider_cursor();
                         return;
                     },
                     _ => {},
                 }
-                self.bar_press = None;
+                self.chrome.clear_bar_press();
                 // clicking the history does NOT go back to live: the drag is
                 // exactly to copy from there
                 let px = self.cursor_px;
@@ -2590,7 +2449,7 @@ impl App {
                         return;
                     },
                     Hit::Tab(i) => {
-                        self.bar_press = None;
+                        self.chrome.clear_bar_press();
                         self.close_tab_at(i);
                         return;
                     },
@@ -2612,30 +2471,15 @@ impl App {
     /// on the bar, the tab changes place. It only really moves after passing
     /// half of its own label (otherwise it wobbles).
     fn bar_drag(&mut self) {
-        let Some((i, x0)) = self.bar_press else {
-            return;
-        };
-        let (cw, ..) = self.cell_metrics();
-        // where the press started and where we are: x pixel of tab i in the drag
-        // (`M-Q`: the width is the bar's, bell included)
-        let Some([_, width]) = self.chrome_layout().tab_slot(i) else {
-            return;
-        };
-        let width = f64::from(width);
-        let dx = self.cursor_px.0 - x0;
-        let step = width.max(f64::from(cw));
-        // the destination and the press point that goes with it: with the press
-        // point fixed, every following motion event would spend the same travel
-        // again and a hand that barely moved would walk the tab to the end of
-        // the bar (2026-11-07)
-        let (dest, consumed) = crate::mouse::drag_crossed(i, self.tabs.len(), step, dx);
-        if dest == i {
-            return;
+        let layout = self.chrome_layout();
+        if let Some((from, to)) = self
+            .chrome
+            .bar_drag(self.cursor_px.0, self.tabs.len(), &layout)
+        {
+            self.move_tab(from, to);
+            // motion path: a frame is asked for, not drawn (B4, the wheel's trap)
+            self.ask_frame();
         }
-        self.move_tab(i, dest);
-        self.bar_press = Some((dest, x0 + consumed));
-        // motion path: a frame is asked for, not drawn (B4, the wheel's trap)
-        self.ask_frame();
     }
 
     /// Drag of the divider (`B101`): the sidebar takes the width the pointer's
@@ -2643,7 +2487,7 @@ impl App {
     /// `CONTENT_MIN` columns while the window has them.
     fn divider_drag_to(&mut self, x: f64) {
         let (cw, _ch, pad) = self.cell_metrics();
-        self.divider_want = Some(crate::chrome::side_at(x, pad, cw));
+        self.chrome.divider_drag_to(x, cw, pad);
         // the frame applies it (`apply_divider`): the queued motion events then
         // cost a mark each, and the divider jumps to the newest one
         self.ask_frame();
@@ -2653,59 +2497,28 @@ impl App {
     /// `redraw`, so a burst of motion events between two frames folds into one
     /// reflow at the newest target instead of one reflow per event.
     fn apply_divider(&mut self) {
-        let Some(want) = self.divider_want.take() else {
-            return;
-        };
-        let Some(r) = self.renderer.as_ref() else {
-            return;
-        };
-        let next = crate::chrome::side_fit(want, r.config.width as f32, r.pad, r.fonts.cw);
-        if next == self.side_cols {
-            return;
+        let fit = self
+            .renderer
+            .as_ref()
+            .map(|r| (r.config.width, r.config.height, r.pad, r.fonts.cw));
+        if let Some((w, h)) = self.chrome.apply_divider(fit) {
+            self.apply_size(w, h);
         }
-        self.side_cols = next;
-        let (w, h) = (r.config.width, r.config.height);
-        self.apply_size(w, h);
     }
 
     /// Reorder drag on the sidebar (`B49`): while the button is held on a card,
     /// the card under the pointer is the place the dragged one takes — the list
     /// moves as the hand passes, which is the one feedback that says where it
     /// will land.
-    ///
-    /// Nothing is auto-scrolled except at the two ends of the column, where a
-    /// row is the way to walk it (`B55`): the order only changes over a card,
-    /// because a place has to be named by one.
     fn card_drag(&mut self, x: f64, y: f64) {
-        let Some((i, (px, py))) = self.card_press else {
-            return;
-        };
-        if (x - px).abs() <= 3.0 && (y - py).abs() <= 3.0 {
-            return;
+        let layout = self.chrome_layout();
+        if let Some((from, to)) =
+            self.chrome
+                .card_drag(x, y, &layout, self.ws_count(), std::time::Instant::now())
+        {
+            self.move_workspace(from, to);
+            self.ask_frame();
         }
-        // `B55`: in the row at either end the list walks by itself, one card per
-        // `CARD_WALK`, so a workspace can be moved to a place that is off the
-        // column. The order does not change while it walks: a place is a card
-        // under the pointer, and the row is on the card the walk covers — the
-        // drop happens on the way back, over the card that came into sight.
-        if let Some(dir) = self.card_band(x, y) {
-            // crossing from one row to the other keeps the cadence going
-            self.card_walk_dir = dir;
-            self.card_walk.get_or_insert_with(std::time::Instant::now);
-            return;
-        }
-        self.card_walk = None;
-        // off the column (or past the last card) the drag does not move: the
-        // pointer has to be over a card to mean a place
-        let Some(dest) = self.card_at(x, y) else {
-            return;
-        };
-        if dest == i {
-            return;
-        }
-        self.move_workspace(i, dest);
-        self.card_press = Some((dest, (px, py)));
-        self.ask_frame();
     }
 
     /// Reorders the workspaces (`B49`): removes the one at `from` and inserts it
@@ -2747,7 +2560,7 @@ impl App {
         self.parked = all;
         self.ws_idx = front;
         front_ws.into_current(self);
-        self.reveal_card(self.ws_idx);
+        self.chrome.reveal_card(self.ws_idx, self.cards_visible());
         self.sync_title();
         self.redraw();
     }
@@ -3530,7 +3343,12 @@ impl App {
     fn redraw(&mut self) {
         self.drain();
         self.apply_divider();
-        self.clamp_cards();
+        let ws = if self.tabs.is_empty() {
+            0
+        } else {
+            self.ws_count()
+        };
+        self.chrome.clamp_cards(ws, self.cards_visible());
         let blink = self.blink();
         let toast = self.chrome.toast_text();
         let tabs = if self.tabs.len() > 1 {
@@ -3557,8 +3375,8 @@ impl App {
             toast: toast.as_ref(),
             tabs: tabs.as_deref(),
             sidebar: sidebar.as_deref(),
-            cards_off: self.card_off,
-            divider_hover: self.divider_drag || self.chrome_hover == crate::chrome::Hit::Divider,
+            cards_off: self.chrome.card_off(),
+            divider_hover: self.chrome.divider_lit(),
             links: self.mods.control_key(),
             copy: self.copy.is_some(),
             search: search.as_ref(),
@@ -3604,9 +3422,9 @@ impl App {
         // `B101`: a window too narrow for the remembered sidebar gives the grid
         // its `CONTENT_MIN` back before the grid is counted
         if let Some(r) = self.renderer.as_ref() {
-            let fit = crate::chrome::side_fit(self.side_cols, w as f32, r.pad, r.fonts.cw);
-            if fit != self.side_cols {
-                self.side_cols = fit;
+            let fit = crate::chrome::side_fit(self.chrome.side_cols(), w as f32, r.pad, r.fonts.cw);
+            if fit != self.chrome.side_cols() {
+                self.chrome.set_side_cols(fit);
             }
         }
         // the bar enters the count before the grid: with N tabs the grid is one
@@ -3706,7 +3524,7 @@ impl App {
                     "cell_at": [at.0, at.1],
                     "sel": sel_json,
                     "cell": [cw, ch],
-                    "side": self.side_cols,
+                    "side": self.chrome.side_cols(),
                     "font": match &self.renderer { Some(r) => r.fonts.family.clone(), None => String::new() },
                     "font_px": match &self.renderer { Some(r) => r.fonts.px, None => 0.0 },
                     "tabs": self.tabs.len(),
@@ -3790,7 +3608,7 @@ impl App {
                     "ws_names": self.wscards().into_iter().map(|c| c.name).collect::<Vec<_>>(),
                     // sidebar scroll (B42): a probe can drive the wheel and check
                     // the list without looking at the screen
-                    "cards_off": self.card_off,
+                    "cards_off": self.chrome.card_off(),
                     "cards_visible": self.cards_visible(),
                     // badges and card alerts (`B8`): a tab keeps its own, and a
                     // card is any tab of its workspace waiting — both are read
@@ -4323,12 +4141,12 @@ impl App {
             })
             .unwrap_or_default();
         self.geom_normal = (geom.w.max(1), geom.h.max(1));
-        self.side_cols = crate::chrome::side_fit(
+        self.chrome.set_side_cols(crate::chrome::side_fit(
             remembered_side,
             geom.w.max(1) as f32,
             self.opts.cfg.padding as f32,
             fonts.cw,
-        );
+        ));
         // J6: a position exists where the window manager accepts one; Wayland refuses
         let pos = geom
             .x
@@ -4373,7 +4191,7 @@ impl App {
                 h: self.geom_normal.1,
                 maximized,
             },
-            side: self.side_cols,
+            side: self.chrome.side_cols(),
             layout,
         });
         if self.opts.cfg.restore_state == RestoreState::Content {
@@ -4947,12 +4765,12 @@ impl App {
         // `B101`: the chrome moved under a still pointer — the sidebar may be
         // gone from under it — so the drags end here, the hover is re-answered,
         // and the arrow goes with it
+        let _ = self.chrome.set_hover(self.chrome_hit());
         self.release_chrome_drags();
-        self.chrome_hover = self.chrome_hit();
         self.update_divider_cursor();
         // the card of the workspace now in front has to be in sight (`B42`): the
         // keyboard can enter one the column is not showing
-        self.reveal_card(self.ws_idx);
+        self.chrome.reveal_card(self.ws_idx, self.cards_visible());
         self.sync_title();
         self.redraw();
     }
@@ -5867,31 +5685,13 @@ impl App {
         let Some(w) = self.window.as_ref() else {
             return;
         };
-        let on = self.divider_drag || self.chrome_hover == crate::chrome::Hit::Divider;
+        let on = self.chrome.divider_lit();
         w.set_cursor(if on {
             CursorIcon::EwResize
         } else {
             CursorIcon::Default
         });
     }
-}
-
-/// Does the pointer's answer to "what are you standing on" ask for a frame?
-/// Only a change does, and only a change *onto* the chrome: motion over the
-/// grid is the child's business (it may repaint by itself), and moving within
-/// the same button is the same tint. Pure, so the transition rule is testable
-/// without a window.
-fn hover_draws(was: crate::chrome::Hit, now: crate::chrome::Hit) -> bool {
-    use crate::chrome::Hit;
-    // a menu row is a button too (`B82`): the fill is on the row, so entering,
-    // leaving and stepping between rows all ask for the frame
-    let on_button = |h: Hit| {
-        matches!(
-            h,
-            Hit::Tab(_) | Hit::Card(_) | Hit::MenuRow(_) | Hit::Divider
-        )
-    };
-    was != now && (on_button(now) || on_button(was))
 }
 
 /// How long the children get to say goodbye before the window is gone.
