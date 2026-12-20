@@ -9,8 +9,8 @@
 #   tools/quality-check.sh --only test,build  # named steps, for parallel jobs
 #   tools/quality-check.sh --fix              # applies fmt and clippy --fix first
 #
-# The steps are `seam`, `targets`, `fmt`, `clippy`, `test`, `build`, `selftest` and
-# `parsebench`. `--only` exists so CI can run them in parallel instead of in one
+# The steps are `seam`, `targets`, `size`, `fmt`, `clippy`, `test`, `build`,
+# `selftest` and `parsebench`. `--only` exists so CI can run them in parallel instead of in one
 # five-minute queue: the steps and their order stay defined here, one ruler.
 #
 # Exits with 0 only if everything asked for passes. Nothing here runs a GUI:
@@ -44,7 +44,7 @@ done
 
 # `--fast` is a named subset, not a second mechanism: one way to skip a step
 if [ "$FAST" = 1 ] && [ -z "$ONLY" ]; then
-    ONLY=seam,targets,fmt,clippy,test
+    ONLY=seam,targets,size,fmt,clippy,test
 fi
 
 failed=0
@@ -80,6 +80,25 @@ run() {
     fi
 }
 
+# a step that may pass with warnings: `step` captures the output and discards it
+# on success, so the gate's `warning:` lines would never reach the log. Here the
+# output is not captured; the status line comes after it.
+report() {
+    key=$1
+    name=$2
+    shift 2
+    wanted "$key" || return 0
+    t0=$(date +%s)
+    rc=0
+    "$@" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf '%-22sok      %ss\n' "$name" "$(( $(date +%s) - t0 ))"
+    else
+        printf '%-22sFAILED  %ss\n' "$name" "$(( $(date +%s) - t0 ))"
+        failed=1
+    fi
+}
+
 if [ "$FIX" = 1 ]; then
     cargo fmt --all
     # clippy's `--fix` refuses a dirty tree by default; here it is intentional
@@ -93,6 +112,8 @@ run seam "platform seam" ./tools/platform-gate.sh
 # the package name has two authors (tools/targets.sh and install.sh); a copy that
 # drifts fails at install time as a 404, so it is compared here, before that
 run targets "package name table" ./tools/targets-check.sh
+# file size reports warnings, not a status line (the limits live in the script)
+report size "file size" ./tools/size-gate.sh
 run fmt "cargo fmt --check" cargo fmt --all -- --check
 run clippy "clippy -D warnings" cargo clippy --workspace --all-targets --release -- -D warnings
 run test "cargo test" cargo test --workspace --quiet

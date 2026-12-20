@@ -199,6 +199,11 @@ the package name built by `tools/targets.sh` — the contract is in
   (`tools/pixel-probe.py`). It exits 0/1, so it works as a gate.
   `./tools/pixel-probe.py shot.png --diff a.png b.png` says how many pixels
   changed, and where.
+- `./tools/size-gate.sh` — file size: a `.rs` with 2000 lines or more of
+  production code (before the first `#[cfg(test)]` that owns a `mod`) breaks it,
+  and 1750 warns. A file over 2000 that the owner accepted carries a ceiling in the
+  script that one added line breaks; the ceiling is lowered when the file shrinks,
+  and raising one needs the owner's authorization. A step of `quality-check.sh`.
 - `./tools/bench.sh` — the ladder in both grids, against the reference build.
 - `./tools/show-keys.sh` — opens a window and prints, one line per key press,
   what the window system handed over (`phys`, `logical`, `unshift`, `text`,
