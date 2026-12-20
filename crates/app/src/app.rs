@@ -29,9 +29,8 @@ use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
 use crate::search_session::SearchSession;
 use crate::session::{
-    card_alert, drop_legacy_default, drop_sel_under_writes, log_sync, log_trace, park_front,
-    reorder, restore_order, successor_slot, ws_above, ws_below, Mark, Presence, PumpOut, Rename,
-    Session, Tab, Workspace,
+    card_alert, drop_legacy_default, drop_sel_under_writes, log_sync, log_trace, restore_order,
+    ws_above, ws_below, Mark, Presence, PumpOut, Rename, Session, Tab, WorkspaceOut,
 };
 
 mod event;
@@ -386,52 +385,26 @@ impl App {
     /// viewport of each session, with a header when there is more than one.
     fn dump_text(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
-        let mut multi_ws = self.ws_count() > 1;
-        multi_ws = multi_ws || self.session.parked.len() > 1;
-        // the logical order: the parked ones in their positions and the current
-        // one in its own slot (`parked` keeps the others whole, in order)
-        let mut i_ws = 0usize;
-        let mut empurra = |tabs: &[Tab], active: usize, name: &str, parts: &mut Vec<String>| {
+        let multi_ws = self.session.ws_count() > 1;
+        for (i_ws, i) in (0..self.session.ws_count()).enumerate() {
+            let w = self
+                .session
+                .workspace(i)
+                .expect("workspace in the logical range");
             if multi_ws {
-                parts.push(if name.is_empty() {
+                parts.push(if w.name.is_empty() {
                     format!("=== workspace {} ===", i_ws + 1)
                 } else {
-                    format!("=== workspace {}: {name} ===", i_ws + 1)
+                    format!("=== workspace {}: {} ===", i_ws + 1, w.name)
                 });
             }
-            let multi_tab = tabs.len() > 1;
-            for (i, t) in tabs.iter().enumerate() {
+            let multi_tab = w.tabs.len() > 1;
+            for (i, t) in w.tabs.iter().enumerate() {
                 if multi_tab {
                     parts.push(format!("=== tab {}: {} ===", i + 1, t.title()));
                 }
-                parts.extend(dump_tab(t, i == active));
+                parts.extend(dump_tab(t, i == w.active));
             }
-            i_ws += 1;
-        };
-        // the current one goes in its position: before it come the parked ones
-        // with a lower index
-        let mut feitos = 0usize;
-        for slot in 0..self.session.parked.len() {
-            if feitos == self.session.ws_idx {
-                empurra(
-                    &self.session.tabs,
-                    self.session.active,
-                    &self.session.ws_name,
-                    &mut parts,
-                );
-                feitos += 1;
-            }
-            let w = &self.session.parked[slot];
-            empurra(&w.tabs, w.active, &w.name, &mut parts);
-            feitos += 1;
-        }
-        if feitos == self.session.ws_idx {
-            empurra(
-                &self.session.tabs,
-                self.session.active,
-                &self.session.ws_name,
-                &mut parts,
-            );
         }
         let mut s = parts.join("\n");
         s.push('\n');
@@ -518,36 +491,23 @@ impl App {
     /// The sidebar cards (I6), in logical order: the parked ones before the one
     /// in front and the ones after, in the right position.
     fn wscards(&self) -> Vec<crate::render::WsCard> {
-        let total = self.ws_count();
+        let total = self.session.ws_count();
         let mut cards = Vec::with_capacity(total);
-        for i in 0..total {
+        for (i, w) in self.session.workspaces().enumerate() {
             let editing = self
                 .session
                 .rename
                 .as_ref()
                 .filter(|r| r.ws == i)
                 .map(|r| format!("{}|", r.text));
-            if i == self.session.ws_idx {
-                cards.push(crate::render::WsCard {
-                    name: editing.unwrap_or_else(|| self.session.ws_name.clone()),
-                    title: self.shown_title(&self.session.tabs[self.session.active]),
-                    ativa: true,
-                    alert: card_alert(&self.session.tabs),
-                    progress: self.session.tabs[self.session.active].term.progress,
-                    hover: self.chrome.hover() == crate::chrome::Hit::Card(i),
-                });
-            } else {
-                let slot = if i < self.session.ws_idx { i } else { i - 1 };
-                let w = &self.session.parked[slot];
-                cards.push(crate::render::WsCard {
-                    name: editing.unwrap_or_else(|| w.name.clone()),
-                    title: self.shown_title(&w.tabs[w.active]),
-                    ativa: false,
-                    alert: card_alert(&w.tabs),
-                    progress: w.tabs[w.active].term.progress,
-                    hover: self.chrome.hover() == crate::chrome::Hit::Card(i),
-                });
-            }
+            cards.push(crate::render::WsCard {
+                name: editing.unwrap_or_else(|| w.name.to_string()),
+                title: self.shown_title(&w.tabs[w.active]),
+                ativa: i == self.session.ws_idx(),
+                alert: card_alert(w.tabs),
+                progress: w.tabs[w.active].term.progress,
+                hover: self.chrome.hover() == crate::chrome::Hit::Card(i),
+            });
         }
         cards
     }
@@ -555,7 +515,7 @@ impl App {
     /// Sidebar width in px (0 with a single workspace — I7): the cards are
     /// `side_cols` cells and the divider one more (`B101`).
     fn side_w(&self, cw: f32) -> f32 {
-        if self.ws_count() > 1 {
+        if self.session.ws_count() > 1 {
             cw * (self.chrome.side_cols() as f32 + 1.0)
         } else {
             0.0
@@ -858,9 +818,9 @@ impl App {
             // closing the last one closes the window (`I20`): that is a keyboard
             // decision, not one a menu row should make by accident
             Item::CloseTab => self.session.tabs.len() > 1,
-            Item::CloseWorkspace => self.ws_count() > 1,
+            Item::CloseWorkspace => self.session.ws_count() > 1,
             Item::MoveUp => subject.is_some_and(|i| i > 0),
-            Item::MoveDown => subject.is_some_and(|i| i + 1 < self.ws_count()),
+            Item::MoveDown => subject.is_some_and(|i| i + 1 < self.session.ws_count()),
         }
     }
 
@@ -934,7 +894,7 @@ impl App {
             },
             Item::MoveDown => {
                 if let Some(i) = subject {
-                    self.move_workspace(i, ws_below(i, self.ws_count()));
+                    self.move_workspace(i, ws_below(i, self.session.ws_count()));
                 }
             },
         }
@@ -1101,7 +1061,7 @@ impl App {
         crate::chrome::Layout::build(
             self.chrome_metrics(),
             &specs,
-            self.ws_count(),
+            self.session.ws_count(),
             self.chrome.card_off(),
         )
     }
@@ -1111,9 +1071,9 @@ impl App {
     /// walking, so the loop has nothing to wake up for.
     fn card_walk_tick(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
         let was = self.chrome.card_off();
-        let (next, due) = self
-            .chrome
-            .card_walk_tick(now, self.ws_count(), self.cards_visible());
+        let (next, due) =
+            self.chrome
+                .card_walk_tick(now, self.session.ws_count(), self.cards_visible());
         if self.chrome.card_off() != was {
             self.redraw();
         }
@@ -1414,14 +1374,16 @@ impl App {
             Action::SelectTab(n) => self.select_tab(n as usize - 1),
             Action::SelectWorkspace(n) => self.select_workspace(n as usize - 1),
             Action::WsPrev => self.select_workspace(ws_above(self.session.ws_idx)),
-            Action::WsNext => self.select_workspace(ws_below(self.session.ws_idx, self.ws_count())),
+            Action::WsNext => {
+                self.select_workspace(ws_below(self.session.ws_idx, self.session.ws_count()));
+            },
             Action::WsMoveUp => {
                 let i = self.session.ws_idx;
                 self.move_workspace(i, ws_above(i));
             },
             Action::WsMoveDown => {
                 let i = self.session.ws_idx;
-                self.move_workspace(i, ws_below(i, self.ws_count()));
+                self.move_workspace(i, ws_below(i, self.session.ws_count()));
             },
         }
     }
@@ -1634,7 +1596,7 @@ impl App {
                 return;
             }
             // up (positive) goes back one card, like the history above
-            let (ws, vis) = (self.ws_count(), self.cards_visible());
+            let (ws, vis) = (self.session.ws_count(), self.cards_visible());
             if self.chrome.scroll_cards(-i64::from(n), ws, vis) {
                 self.redraw();
             }
@@ -1992,56 +1954,24 @@ impl App {
     /// will land.
     fn card_drag(&mut self, x: f64, y: f64) {
         let layout = self.chrome_layout();
-        if let Some((from, to)) =
-            self.chrome
-                .card_drag(x, y, &layout, self.ws_count(), std::time::Instant::now())
-        {
+        if let Some((from, to)) = self.chrome.card_drag(
+            x,
+            y,
+            &layout,
+            self.session.ws_count(),
+            std::time::Instant::now(),
+        ) {
             self.move_workspace(from, to);
             self.ask_frame();
         }
     }
 
-    /// Reorders the workspaces (`B49`): removes the one at `from` and inserts it
-    /// at `to`; the number renumbers itself, because it is positional.
-    ///
-    /// The front is a storage detail (`tabs`/`active`), not a place in the
-    /// order. So the whole list is gathered in logical order, moved as one
-    /// vector by `reorder` and scattered back with the front in whatever slot
-    /// the move gave it. Nothing is spawned and nothing is killed: a move is a
-    /// move.
     fn move_workspace(&mut self, from: usize, to: usize) {
-        let total = self.ws_count();
-        if total == 0 || from >= total {
+        if !self.session.move_workspace(from, to) {
             return;
         }
-        let to = to.min(total - 1);
-        if from == to {
-            return;
-        }
-        let cur = self.session.take_workspace();
-        let mut parked = std::mem::take(&mut self.session.parked).into_iter();
-        let mut all: Vec<Option<Workspace>> = (0..total)
-            .map(|j| {
-                if j == self.session.ws_idx {
-                    None
-                } else {
-                    parked.next()
-                }
-            })
-            .collect();
-        all[self.session.ws_idx] = Some(cur);
-        let mut all: Vec<Workspace> = all
-            .into_iter()
-            .map(|w| w.expect("one workspace per logical index"))
-            .collect();
-        let mut front = self.session.ws_idx;
-        reorder(&mut all, &mut front, from, to);
-        let front_ws = all.remove(front);
-        self.session.parked = all;
-        self.session.ws_idx = front;
-        self.session.put_workspace(front_ws);
         self.chrome
-            .reveal_card(self.session.ws_idx, self.cards_visible());
+            .reveal_card(self.session.ws_idx(), self.cards_visible());
         self.sync_title();
         self.redraw();
     }
@@ -2844,7 +2774,7 @@ impl App {
         let ws = if self.session.tabs.is_empty() {
             0
         } else {
-            self.ws_count()
+            self.session.ws_count()
         };
         self.chrome.clamp_cards(ws, self.cards_visible());
         let blink = self.blink();
@@ -2855,7 +2785,7 @@ impl App {
             None
         };
         let cards = self.wscards();
-        let sidebar = if self.ws_count() > 1 {
+        let sidebar = if self.session.ws_count() > 1 {
             Some(cards)
         } else {
             None
@@ -3067,12 +2997,7 @@ impl App {
                         .collect::<Vec<_>>(),
                     // notifications (M-K): what is still unacknowledged, for
                     // probes that cannot watch the toast
-                    "notifs": self.session.tabs.iter().filter(|t| t.alert()).count()
-                        + self.session.parked
-                            .iter()
-                            .flat_map(|w| w.tabs.iter())
-                            .filter(|t| t.alert())
-                            .count(),
+                    "notifs": self.session.iter_all().filter(|t| t.alert()).count(),
                     "notif": if self.session.tabs[self.session.active].alert() {
                         self.session.tabs[self.session.active].term.last_notification()
                     } else {
@@ -3103,7 +3028,7 @@ impl App {
                         .collect::<Vec<_>>(),
                     "active": self.session.active,
                     "tab_titles": self.session.tabs.iter().map(|t| self.shown_title(t)).collect::<Vec<_>>(),
-                    "workspaces": self.ws_count(),
+                    "workspaces": self.session.ws_count(),
                     "ws": self.session.ws_idx,
                     "ws_names": self.wscards().into_iter().map(|c| c.name).collect::<Vec<_>>(),
                     // sidebar scroll (B42): a probe can drive the wheel and check
@@ -3240,15 +3165,7 @@ impl App {
                         }));
                     }
                 };
-                for (i, t) in self.session.tabs.iter().enumerate() {
-                    push(self.session.ws_idx, i, t.alert(), t);
-                }
-                for (slot, w) in self.session.parked.iter().enumerate() {
-                    let ws = if slot < self.session.ws_idx {
-                        slot
-                    } else {
-                        slot + 1
-                    };
+                for (ws, w) in self.session.workspaces().enumerate() {
                     for (i, t) in w.tabs.iter().enumerate() {
                         push(ws, i, t.alert(), t);
                     }
@@ -3721,7 +3638,7 @@ impl App {
     fn session_snapshots(&self) -> Vec<(usize, usize, Vec<u8>)> {
         let mut out = Vec::new();
         let mut parked = self.session.parked.iter();
-        for j in 0..self.ws_count() {
+        for j in 0..self.session.ws_count() {
             let tabs: &[Tab] = if j == self.session.ws_idx {
                 &self.session.tabs
             } else if let Some(w) = parked.next() {
@@ -3746,9 +3663,9 @@ impl App {
                 .map(|t| t.cwd().map(|p| p.display().to_string()))
                 .collect(),
         };
-        let mut workspaces = Vec::with_capacity(self.ws_count());
+        let mut workspaces = Vec::with_capacity(self.session.ws_count());
         let mut parked = self.session.parked.iter();
-        for j in 0..self.ws_count() {
+        for j in 0..self.session.ws_count() {
             if j == self.session.ws_idx {
                 workspaces.push(memory(&self.session.ws_name, &self.session.tabs));
             } else if let Some(w) = parked.next() {
@@ -3846,11 +3763,6 @@ impl App {
         );
     }
 
-    /// How many workspaces exist (the one in front + the parked ones).
-    fn ws_count(&self) -> usize {
-        self.session.parked.len() + 1
-    }
-
     /// New workspace, inheriting the cwd of the current tab (I5). The new one is
     /// born with a tab already.
     fn new_workspace(&mut self) {
@@ -3866,16 +3778,9 @@ impl App {
             self.session.tabs[self.session.active].term.rows,
         );
         let cwd = self.session.tabs[self.session.active].cwd();
-        let cur = self.session.take_workspace();
-        // the one being left keeps its **place**: appended at the end of the
-        // list, it would drag every workspace after it one position to the left
-        // — which is what made the order of a `Super+N` look random (`B54`)
-        self.session.ws_idx = park_front(&mut self.session.parked, cur, self.session.ws_idx);
         let mut tab = Tab::new(cols, rows);
         tab.term.scrollback_limit = self.opts.scrollback;
-        self.session.tabs = vec![tab];
-        self.session.active = 0;
-        self.session.ws_name.clear();
+        self.session.open_workspace(tab);
         self.after_ws_change();
         let (cols, rows) = (
             self.session.tabs[self.session.active].term.cols,
@@ -3888,7 +3793,7 @@ impl App {
 
     /// Starts renaming workspace `i` on the card (I8).
     fn start_rename(&mut self, i: usize) {
-        if i >= self.ws_count() {
+        if i >= self.session.ws_count() {
             return;
         }
         let current = if i == self.session.ws_idx {
@@ -4023,109 +3928,36 @@ impl App {
         true
     }
 
-    /// Switches the workspace in front without killing anything: only who fills
-    /// the slot changes. The logical order is rebuilt on purpose — swapping
-    /// `parked[slot]` in place shuffled the cards when the current one went to a
-    /// higher position (its hole ended up where it should not).
     fn select_workspace(&mut self, i: usize) {
-        let total = self.ws_count();
-        if i >= total || i == self.session.ws_idx {
+        if !self.session.can_select_workspace(i) {
             return;
         }
-        // the bar's hits and the mode are the workspace in front's; another
-        // one is out of their world
         self.close_search();
         self.copy_exit();
-        let old = self.session.ws_idx;
-        let cur = self.session.take_workspace();
-        // `all[j]` = logical workspace j; the one in the middle is the one in front
-        let mut parked = std::mem::take(&mut self.session.parked).into_iter();
-        let mut all: Vec<Option<Workspace>> = (0..total)
-            .map(|j| if j == old { None } else { parked.next() })
-            .collect();
-        all[old] = Some(cur);
-        let new = all[i].take().expect("workspace for the logical index");
-        self.session.ws_idx = i;
-        self.session.parked = all
-            .into_iter()
-            .enumerate()
-            .filter(|(j, _)| *j != i)
-            .map(|(_, w)| w.expect("only the target slot stays empty"))
-            .collect();
-        self.session.put_workspace(new);
-        // entering acknowledges nothing but the tab that comes to the front:
-        // every other tab keeps its own mark, and the card is read from them, so
-        // a notification in a tab of this very workspace survives the entry
-        self.visit_active();
+        self.session.select_workspace(i);
         self.after_ws_change();
     }
 
-    /// Closes a workspace with all of its tabs.
     fn close_workspace(&mut self, i: usize) {
-        if i >= self.ws_count() {
+        if i >= self.session.ws_count() {
             return;
         }
-        // the bar's hits and the mode are the workspace in front's; this one
-        // is going away
-        if i == self.session.ws_idx {
+        if i == self.session.ws_idx() {
             self.close_search();
             self.copy_exit();
         }
-        if i == self.session.ws_idx {
-            for t in &mut self.session.tabs {
-                if let Some(p) = t.pty.as_mut() {
-                    p.kill();
-                }
-                // the viewers' temps die with their tabs (`B81`)
-                if let Some(path) = t.temp.take() {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-            self.session.tabs.clear();
-            self.drop_empty_workspace();
-            return;
+        match self.session.close_workspace(i) {
+            WorkspaceOut::Exited => self.exiting = true,
+            WorkspaceOut::Changed => self.after_ws_change(),
         }
-        let slot = if i < self.session.ws_idx { i } else { i - 1 };
-        let mut w = self.session.parked.remove(slot);
-        for t in &mut w.tabs {
-            if let Some(p) = t.pty.as_mut() {
-                p.kill();
-            }
-        }
-        if i < self.session.ws_idx {
-            self.session.ws_idx -= 1;
-        }
-        self.after_ws_change();
     }
 
-    /// The workspace in front lost its tabs: the one that takes the place is the
-    /// **next** in the logical order, or the previous when it was the last (or
-    /// closes the app, if none is left) — I20, `B62`.
+    /// Temporary wrapper until the tab close moves into `Session`.
     fn drop_empty_workspace(&mut self) {
-        if self.session.parked.is_empty() {
-            // last workspace: the app closes on the next tick (`about_to_wait`
-            // exits as soon as `exiting` is set). Drawing here would index
-            // `tabs[active]` with no tab and panic on the way out, and nothing
-            // is saved when the process dies mid-frame — that is why the window
-            // state was lost when the shell ended the session with `exit`/Ctrl+D
-            // instead of the WM close button (B38)
-            self.exiting = true;
-            return;
+        match self.session.drop_empty_workspace() {
+            WorkspaceOut::Exited => self.exiting = true,
+            WorkspaceOut::Changed => self.after_ws_change(),
         }
-        // `B62`: the list closes around the hole instead of collapsing to the
-        // top — the workspace that was at `ws_idx + 1` takes the slot and keeps
-        // the number, which is the rule the tabs already follow
-        let Some(slot) = successor_slot(self.session.ws_idx, self.session.parked.len()) else {
-            self.exiting = true;
-            return;
-        };
-        let new = self.session.parked.remove(slot);
-        self.session.put_workspace(new);
-        self.session.ws_idx = slot;
-        // the workspace that takes the slot is in front, so its tab is being
-        // looked at — the same rule `select_workspace` follows
-        self.visit_active();
-        self.after_ws_change();
     }
 
     /// After touching workspaces: the bar may appear/disappear (its height
@@ -4359,8 +4191,7 @@ impl App {
     /// is not pushed at the user — a notification is a call to come back, and the
     /// list (`state`/`notifications` on the socket) is where the text waits.
     fn visit_active(&mut self) {
-        let now = std::time::Instant::now();
-        self.session.tabs[self.session.active].visited(now);
+        self.session.visit_active();
     }
 
     fn select_tab(&mut self, i: usize) {

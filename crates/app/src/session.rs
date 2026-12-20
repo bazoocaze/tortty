@@ -589,10 +589,232 @@ impl Session {
     }
 
     /// Hands the contents back into the slot of the current session.
-    pub(crate) fn put_workspace(&mut self, w: Workspace) {
+    fn put_workspace(&mut self, w: Workspace) {
         self.tabs = w.tabs;
         self.active = w.active.min(self.tabs.len().saturating_sub(1));
         self.ws_name = w.name;
+    }
+}
+
+/// Vista de um workspace lógico, na ordem em que as cards o mostram.
+pub(crate) struct WorkspaceRef<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) tabs: &'a [Tab],
+    pub(crate) active: usize,
+}
+
+/// O que a saída de uma aba/workspace pede ao App depois do trabalho estrutural.
+pub(crate) enum WorkspaceOut {
+    /// Era o último workspace: `App::exiting = true` (não desenha).
+    Exited,
+    /// Outro workspace ocupou o slot: o App deve rodar `after_ws_change()`.
+    Changed,
+}
+
+impl Session {
+    pub(crate) fn ws_count(&self) -> usize {
+        self.parked.len() + 1
+    }
+
+    pub(crate) fn ws_idx(&self) -> usize {
+        self.ws_idx
+    }
+
+    pub(crate) fn workspace(&self, i: usize) -> Option<WorkspaceRef<'_>> {
+        if i >= self.ws_count() {
+            return None;
+        }
+        if i == self.ws_idx {
+            return Some(WorkspaceRef {
+                name: &self.ws_name,
+                tabs: &self.tabs,
+                active: self.active,
+            });
+        }
+        let slot = if i < self.ws_idx { i } else { i - 1 };
+        let w = self.parked.get(slot)?;
+        Some(WorkspaceRef {
+            name: &w.name,
+            tabs: &w.tabs,
+            active: w.active,
+        })
+    }
+
+    pub(crate) fn workspaces(&self) -> impl Iterator<Item = WorkspaceRef<'_>> + '_ {
+        let front = WorkspaceRef {
+            name: &self.ws_name,
+            tabs: &self.tabs,
+            active: self.active,
+        };
+        let at = self.ws_idx.min(self.parked.len());
+        let (before, after) = self.parked.split_at(at);
+        before
+            .iter()
+            .map(|w| WorkspaceRef {
+                name: &w.name,
+                tabs: &w.tabs,
+                active: w.active,
+            })
+            .chain(std::iter::once(front))
+            .chain(after.iter().map(|w| WorkspaceRef {
+                name: &w.name,
+                tabs: &w.tabs,
+                active: w.active,
+            }))
+    }
+
+    pub(crate) fn iter_all(&self) -> impl Iterator<Item = &Tab> + '_ {
+        self.workspaces().flat_map(|w| w.tabs.iter())
+    }
+
+    pub(crate) fn visit_active(&mut self) {
+        let now = std::time::Instant::now();
+        self.tabs[self.active].visited(now);
+    }
+
+    pub(crate) fn open_workspace(&mut self, tab: Tab) {
+        let cur = self.take_workspace();
+        self.ws_idx = park_front(&mut self.parked, cur, self.ws_idx);
+        self.tabs = vec![tab];
+        self.active = 0;
+        self.ws_name.clear();
+    }
+
+    pub(crate) fn can_select_workspace(&self, i: usize) -> bool {
+        i < self.ws_count() && i != self.ws_idx
+    }
+
+    /// Switches the workspace in front without killing anything: only who fills
+    /// the slot changes. The logical order is rebuilt on purpose — swapping
+    /// `parked[slot]` in place shuffled the cards when the current one went to a
+    /// higher position (its hole ended up where it should not).
+    pub(crate) fn select_workspace(&mut self, i: usize) {
+        let total = self.ws_count();
+        if i >= total || i == self.ws_idx {
+            return;
+        }
+        let old = self.ws_idx;
+        let cur = self.take_workspace();
+        // `all[j]` = logical workspace j; the one in the middle is the one in front
+        let mut parked = std::mem::take(&mut self.parked).into_iter();
+        let mut all: Vec<Option<Workspace>> = (0..total)
+            .map(|j| if j == old { None } else { parked.next() })
+            .collect();
+        all[old] = Some(cur);
+        let new = all[i].take().expect("workspace for the logical index");
+        self.ws_idx = i;
+        self.parked = all
+            .into_iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, w)| w.expect("only the target slot stays empty"))
+            .collect();
+        self.put_workspace(new);
+        // entering acknowledges nothing but the tab that comes to the front:
+        // every other tab keeps its own mark, and the card is read from them, so
+        // a notification in a tab of this very workspace survives the entry
+        self.visit_active();
+    }
+
+    /// Closes a workspace with all of its tabs.
+    pub(crate) fn close_workspace(&mut self, i: usize) -> WorkspaceOut {
+        if i >= self.ws_count() {
+            return WorkspaceOut::Changed;
+        }
+        if i == self.ws_idx {
+            for t in &mut self.tabs {
+                if let Some(p) = t.pty.as_mut() {
+                    p.kill();
+                }
+                // the viewers' temps die with their tabs (`B81`)
+                if let Some(path) = t.temp.take() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            self.tabs.clear();
+            return self.drop_empty_workspace();
+        }
+        let slot = if i < self.ws_idx { i } else { i - 1 };
+        let mut w = self.parked.remove(slot);
+        for t in &mut w.tabs {
+            if let Some(p) = t.pty.as_mut() {
+                p.kill();
+            }
+        }
+        if i < self.ws_idx {
+            self.ws_idx -= 1;
+        }
+        WorkspaceOut::Changed
+    }
+
+    /// The workspace in front lost its tabs: the one that takes the place is the
+    /// **next** in the logical order, or the previous when it was the last (or
+    /// closes the app, if none is left) — I20, `B62`.
+    pub(crate) fn drop_empty_workspace(&mut self) -> WorkspaceOut {
+        if self.parked.is_empty() {
+            // last workspace: the app closes on the next tick (`about_to_wait`
+            // exits as soon as `exiting` is set). Drawing here would index
+            // `tabs[active]` with no tab and panic on the way out, and nothing
+            // is saved when the process dies mid-frame — that is why the window
+            // state was lost when the shell ended the session with `exit`/Ctrl+D
+            // instead of the WM close button (B38)
+            return WorkspaceOut::Exited;
+        }
+        // `B62`: the list closes around the hole instead of collapsing to the
+        // top — the workspace that was at `ws_idx + 1` takes the slot and keeps
+        // the number, which is the rule the tabs already follow
+        let Some(slot) = successor_slot(self.ws_idx, self.parked.len()) else {
+            return WorkspaceOut::Exited;
+        };
+        let new = self.parked.remove(slot);
+        self.put_workspace(new);
+        self.ws_idx = slot;
+        // the workspace that takes the slot is in front, so its tab is being
+        // looked at — the same rule `select_workspace` follows
+        self.visit_active();
+        WorkspaceOut::Changed
+    }
+
+    /// Reorders the workspaces (`B49`): removes the one at `from` and inserts it
+    /// at `to`; the number renumbers itself, because it is positional.
+    ///
+    /// The front is a storage detail (`tabs`/`active`), not a place in the
+    /// order. So the whole list is gathered in logical order, moved as one
+    /// vector by `reorder` and scattered back with the front in whatever slot
+    /// the move gave it. Nothing is spawned and nothing is killed: a move is a
+    /// move.
+    pub(crate) fn move_workspace(&mut self, from: usize, to: usize) -> bool {
+        let total = self.ws_count();
+        if total == 0 || from >= total {
+            return false;
+        }
+        let to = to.min(total - 1);
+        if from == to {
+            return false;
+        }
+        let cur = self.take_workspace();
+        let mut parked = std::mem::take(&mut self.parked).into_iter();
+        let mut all: Vec<Option<Workspace>> = (0..total)
+            .map(|j| {
+                if j == self.ws_idx {
+                    None
+                } else {
+                    parked.next()
+                }
+            })
+            .collect();
+        all[self.ws_idx] = Some(cur);
+        let mut all: Vec<Workspace> = all
+            .into_iter()
+            .map(|w| w.expect("one workspace per logical index"))
+            .collect();
+        let mut front = self.ws_idx;
+        reorder(&mut all, &mut front, from, to);
+        let front_ws = all.remove(front);
+        self.parked = all;
+        self.ws_idx = front;
+        self.put_workspace(front_ws);
+        true
     }
 }
 
@@ -948,5 +1170,66 @@ mod tests {
             "the one left behind keeps its place in the order"
         );
         assert_eq!(new_front, 3, "and the new workspace is the last one");
+    }
+
+    #[test]
+    fn a_new_workspace_parks_the_front_at_its_logical_place() {
+        let mut s = Session::new(Tab::new(10, 4));
+        s.ws_name = "front".into();
+        s.parked = vec![workspace("0"), workspace("2")];
+        s.ws_idx = 1;
+        s.open_workspace(Tab::new(10, 4));
+        let parked: Vec<&str> = s.parked.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(parked, vec!["0", "front", "2"]);
+        assert_eq!(s.ws_idx(), 3);
+        let names: Vec<&str> = s.workspaces().map(|w| w.name).collect();
+        assert_eq!(names, vec!["0", "front", "2", ""]);
+    }
+
+    #[test]
+    fn selecting_a_workspace_swaps_the_front_and_keeps_the_logical_order() {
+        let mut s = Session::new(Tab::new(10, 4));
+        s.ws_name = "c".into();
+        s.tabs.push(Tab::new(10, 4));
+        s.parked = vec![workspace("b"), workspace("d")];
+        s.ws_idx = 1;
+        assert!(s.can_select_workspace(0));
+        s.select_workspace(0);
+        let names: Vec<&str> = s.workspaces().map(|w| w.name).collect();
+        assert_eq!(names, vec!["b", "c", "d"]);
+        let lens: Vec<usize> = s.workspaces().map(|w| w.tabs.len()).collect();
+        assert_eq!(lens, vec![1, 2, 1]);
+        assert_eq!(s.ws_idx(), 0);
+        assert_eq!(s.ws_name, "b");
+    }
+
+    #[test]
+    fn closing_a_parked_workspace_shifts_the_front_only_when_it_is_before_it() {
+        let mut s = Session::new(Tab::new(10, 4));
+        s.ws_name = "c".into();
+        s.parked = vec![workspace("a"), workspace("b"), workspace("d")];
+        s.ws_idx = 2;
+        assert!(matches!(s.close_workspace(1), WorkspaceOut::Changed));
+        let names: Vec<&str> = s.workspaces().map(|w| w.name).collect();
+        assert_eq!(names, vec!["a", "c", "d"]);
+        assert_eq!(s.ws_idx(), 1);
+        assert!(matches!(s.close_workspace(2), WorkspaceOut::Changed));
+        let names: Vec<&str> = s.workspaces().map(|w| w.name).collect();
+        assert_eq!(names, vec!["a", "c"]);
+        assert_eq!(s.ws_idx(), 1);
+    }
+
+    #[test]
+    fn moving_a_workspace_carries_the_names_and_the_front() {
+        let mut s = Session::new(Tab::new(10, 4));
+        s.ws_name = "b".into();
+        s.parked = vec![workspace("a"), workspace("c")];
+        s.ws_idx = 1;
+        assert!(s.move_workspace(0, 2));
+        let names: Vec<&str> = s.workspaces().map(|w| w.name).collect();
+        assert_eq!(names, vec!["b", "c", "a"]);
+        assert_eq!(s.ws_idx(), 0);
+        assert_eq!(s.ws_name, "b");
+        assert!(!s.move_workspace(0, 0));
     }
 }
