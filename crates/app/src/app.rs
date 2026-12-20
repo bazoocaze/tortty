@@ -18,6 +18,7 @@ use winit::window::{CursorIcon, UserAttentionType, Window};
 use crate::chrome_state::{Chrome, MenuState};
 use crate::cli::Options;
 use crate::clip::{Clip, Wrote};
+use crate::copy_mode::CopyMode;
 use crate::debugsock::{self, DebugServer};
 use crate::glyph::Fonts;
 use crate::keys;
@@ -5002,75 +5003,6 @@ impl App {
     }
 }
 
-/// `B76`: the copy-mode state — a cursor over the grid and the scrollback that
-/// the child never sees, an optional anchor (space sets, space again releases)
-/// and the shape (`v`: whole lines instead of the flow a drag takes). The
-/// keyboard of the tab belongs to the mode while it lasts; the chords stay
-/// with the app, so `ctrl+shift+f` still opens the search from inside it.
-struct CopyMode {
-    /// Where the cursor is — the selection's own absolute coordinate, so it
-    /// rides the scroll and the history the way a drawn selection does.
-    cursor: Anchor,
-    /// Where the selection was anchored (`None` = nothing selected yet: the
-    /// span is the cursor alone, which is how the mode shows itself).
-    anchor: Option<Anchor>,
-    /// `v` toggles: whole lines (a full-width block) instead of the flow.
-    lines: bool,
-    /// The last search, for `n`/`N`: the bar's `Search` walks matches on
-    /// absolute lines, which is the coordinate the cursor speaks. The tab and
-    /// the `abs_gen` it was confirmed at ride with it, so a stale one is
-    /// dropped instead of walked.
-    search: Option<LastSearch>,
-}
-
-impl CopyMode {
-    /// What the mode **draws** as a selection: nothing until something is
-    /// anchored. Without an anchor the only indicator is the cursor itself
-    /// (`B76`), which blinks — a selection painted on the cursor's own cell
-    /// would swallow it, and the mode would look frozen.
-    fn selection(&self, cur: &Anchor, cols: usize) -> Option<Span> {
-        self.anchor?;
-        self.span(cur, cols)
-    }
-
-    /// The span the mode draws and `y` copies: the anchor and the cursor, or
-    /// the cursor alone when nothing is anchored. Whole-lines is a full-width
-    /// block — every covered row from column 0 to the last column.
-    fn span(&self, cur: &Anchor, cols: usize) -> Option<Span> {
-        let gen = cur.gen;
-        match self.anchor {
-            None if !self.lines => Some(Span::new(*cur, *cur)),
-            anchor => {
-                let a = anchor.map(|mut a| {
-                    a.gen = gen;
-                    a
-                });
-                if self.lines {
-                    let (lo, hi) = match a {
-                        Some(a) if a.line <= cur.line => (a, *cur),
-                        Some(a) => (*cur, a),
-                        None => (*cur, *cur),
-                    };
-                    Some(Span::block(
-                        Anchor {
-                            line: lo.line,
-                            col: 0,
-                            gen,
-                        },
-                        Anchor {
-                            line: hi.line,
-                            col: cols.saturating_sub(1),
-                            gen,
-                        },
-                    ))
-                } else {
-                    Some(Span::new(a?, *cur))
-                }
-            },
-        }
-    }
-}
-
 /// A key in pieces, without depending on `KeyEvent`: the real keyboard and the
 /// socket's `keys` verb go through the **same** shortcut and encoder path.
 pub(crate) struct KeyIn<'a> {
@@ -5578,9 +5510,6 @@ fn drop_legacy_default(name: &str, idx: usize) -> String {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod copy_mode_tests;
 
 #[cfg(test)]
 mod chord_tests;

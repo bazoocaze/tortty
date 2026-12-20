@@ -9,6 +9,7 @@ mod chrome;
 mod chrome_state;
 mod cli;
 mod clip;
+mod copy_mode;
 mod damage;
 mod debugsock;
 mod frame;
