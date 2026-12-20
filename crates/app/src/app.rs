@@ -2069,7 +2069,7 @@ impl App {
                         if btn == crate::mouse::LEFT {
                             self.chrome.start_divider_drag();
                         } else {
-                            let _ = self.chrome.release_drags();
+                            self.chrome.clear_divider_drag();
                         }
                         self.chrome.set_held(None);
                         self.update_divider_cursor();

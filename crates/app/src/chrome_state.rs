@@ -498,6 +498,13 @@ impl Chrome {
         self.divider_drag = true;
     }
 
+    /// A non-left press on the divider does not start the resize, and only
+    /// touches the divider: a drag of another button still held is not its
+    /// business.
+    pub(crate) fn clear_divider_drag(&mut self) {
+        self.divider_drag = false;
+    }
+
     pub(crate) fn start_scroll_drag(&mut self) {
         self.scroll_drag = true;
     }
@@ -939,6 +946,22 @@ mod tests {
         assert!(!c.scroll_drag);
         assert!(!c.divider_drag);
         assert!(!c.release_drags(), "repeating the release is a no-op");
+    }
+
+    #[test]
+    fn clearing_the_divider_drag_leaves_the_other_drags_alone() {
+        let mut c = Chrome::new();
+        c.bar_press = Some((1, 20.0));
+        c.card_press = Some((2, (30.0, 40.0)));
+        c.card_walk = Some(Instant::now());
+        c.scroll_drag = true;
+        c.divider_drag = true;
+        c.clear_divider_drag();
+        assert!(!c.divider_drag);
+        assert_eq!(c.bar_press, Some((1, 20.0)));
+        assert_eq!(c.card_press, Some((2, (30.0, 40.0))));
+        assert!(c.card_walk.is_some());
+        assert!(c.scroll_drag);
     }
 
     #[test]
