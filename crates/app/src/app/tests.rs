@@ -132,50 +132,6 @@ fn shift_takes_every_button_back_from_a_child_that_holds_the_mouse() {
     assert!(!escapes_child(MIDDLE, false, true));
 }
 
-/// A workspace with one empty tab — no pty, no window: enough for the
-/// bookkeeping of the order.
-fn workspace(name: &str) -> Workspace {
-    Workspace {
-        tabs: vec![Tab::new(10, 4)],
-        active: 0,
-        name: name.to_string(),
-    }
-}
-
-#[test]
-fn a_dragged_workspace_lands_where_it_was_dropped() {
-    // `B49`: three in the list, the middle one in front
-    let mut all = vec![workspace("0"), workspace("1"), workspace("2")];
-    let mut front = 1;
-    reorder(&mut all, &mut front, 0, 2);
-    let order: Vec<&str> = all.iter().map(|w| w.name.as_str()).collect();
-    assert_eq!(order, vec!["1", "2", "0"], "the dragged one comes out");
-    assert_eq!(front, 0, "the front keeps the text it was showing");
-
-    // — and when the front is the one dragged, it lands where it was dropped
-    let mut all = vec![workspace("0"), workspace("1"), workspace("2")];
-    let mut front = 1;
-    reorder(&mut all, &mut front, 1, 2);
-    let order: Vec<&str> = all.iter().map(|w| w.name.as_str()).collect();
-    assert_eq!(order, vec!["0", "2", "1"]);
-    assert_eq!(front, 2, "the front followed itself");
-}
-
-#[test]
-fn a_new_workspace_leaves_the_others_where_they_were() {
-    // `B54`: three workspaces, the middle one in front, so `parked` holds
-    // the other two in logical order
-    let mut parked = vec![workspace("0"), workspace("2")];
-    let new_front = park_front(&mut parked, workspace("1"), 1);
-    let order: Vec<&str> = parked.iter().map(|w| w.name.as_str()).collect();
-    assert_eq!(
-        order,
-        vec!["0", "1", "2"],
-        "the one left behind keeps its place in the order"
-    );
-    assert_eq!(new_front, 3, "and the new workspace is the last one");
-}
-
 /// `t=t` deletes what the protocol allows: a temp dir plus the marker.
 /// Anything else is read but kept — the path comes from the child.
 /// Each test owns its dir: they run in parallel threads.

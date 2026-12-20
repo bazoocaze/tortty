@@ -140,8 +140,9 @@ impl ApplicationHandler<UserEvent> for App {
                 // read (one draw per read was G16)
                 self.drain();
                 let sync = self
+                    .session
                     .tabs
-                    .get(self.active)
+                    .get(self.session.active)
                     .is_some_and(|t| t.term.sync_output);
                 self.gate.request(std::time::Instant::now(), sync);
             },
@@ -248,7 +249,7 @@ impl ApplicationHandler<UserEvent> for App {
                 // looked
                 if focused {
                     let now = std::time::Instant::now();
-                    let active = &mut self.tabs[self.active];
+                    let active = &mut self.session.tabs[self.session.active];
                     if active.mark == Mark::UntilVisit {
                         active.mark = Mark::Fading(now + FLASH_DUR);
                     }
@@ -260,7 +261,7 @@ impl ApplicationHandler<UserEvent> for App {
                     // the hint
                     self.attention_off();
                 }
-                if self.tabs[self.active].term.focus_report {
+                if self.session.tabs[self.session.active].term.focus_report {
                     let seq = if focused { "\x1b[I" } else { "\x1b[O" };
                     self.pty_write(seq.as_bytes());
                 }
@@ -371,9 +372,12 @@ impl ApplicationHandler<UserEvent> for App {
         // the whole app even with another workspace parked. The death of the
         // child has to enter the **same** path as
         // `close_tab_at`.
-        if let Some(morta) =
-            (0..self.tabs.len()).find(|&i| self.tabs[i].pty.as_mut().is_some_and(Pty::child_exited))
-        {
+        if let Some(morta) = (0..self.session.tabs.len()).find(|&i| {
+            self.session.tabs[i]
+                .pty
+                .as_mut()
+                .is_some_and(Pty::child_exited)
+        }) {
             self.drain();
             self.close_tab_at(morta);
             if self.exiting {
@@ -395,12 +399,17 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // the tab may be gone already: closing the app by the shell exiting is
         // exactly that case (B38)
-        if let Some(pty) = self.tabs.get_mut(self.active).and_then(|t| t.pty.as_mut()) {
+        if let Some(pty) = self
+            .session
+            .tabs
+            .get_mut(self.session.active)
+            .and_then(|t| t.pty.as_mut())
+        {
             pty.kill();
         }
         // the viewers' temps die with their tabs — on exit, with the app
         // (B81): the pty children were killed above, nobody reads them now
-        for t in &mut self.tabs {
+        for t in &mut self.session.tabs {
             if let Some(path) = t.temp.take() {
                 let _ = std::fs::remove_file(path);
             }

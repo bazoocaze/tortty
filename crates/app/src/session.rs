@@ -505,6 +505,97 @@ pub(crate) fn drop_legacy_default(name: &str, idx: usize) -> String {
     }
 }
 
+/// Name being edited on the card (I8).
+pub(crate) struct Rename {
+    /// Logical index of the workspace.
+    pub(crate) ws: usize,
+    pub(crate) text: String,
+    /// The old name is whole in the field and untouched so far: the first key
+    /// replaces it, as if the text were selected.
+    pub(crate) replace: bool,
+}
+
+/// A set of tabs with a name of its own (I5).
+///
+/// The workspace in front lives in [`App::tabs`]/[`App::active`]; the others
+/// stay whole here (live pty, grid of their own), and switching workspace is a
+/// `mem::swap` of the contents — no copying a term and no killing a process.
+pub(crate) struct Workspace {
+    pub(crate) tabs: Vec<Tab>,
+    pub(crate) active: usize,
+    pub(crate) name: String,
+}
+
+/// Parks the workspace being left at the logical position it occupied and
+/// answers the logical index of the new front (the last one, since the new
+/// workspace is appended to the order).
+///
+/// `parked` holds the workspaces that are **not** in front, in logical order,
+/// so the slot of the front is exactly `at`. Inserting anywhere else renumbers
+/// every workspace after it (`B54`).
+/// Removes the workspace at `from` and inserts it at `to`, carrying the one in
+/// front with it (`B49`). The pure half of the move: it is the whole of it that
+/// can be checked without a window.
+pub(crate) fn reorder(all: &mut Vec<Workspace>, front: &mut usize, from: usize, to: usize) {
+    *front = moved_front(*front, from, to);
+    let moved = all.remove(from);
+    all.insert(to, moved);
+}
+
+pub(crate) fn park_front(parked: &mut Vec<Workspace>, front: Workspace, at: usize) -> usize {
+    parked.insert(at.min(parked.len()), front);
+    parked.len()
+}
+
+/// The session state: live tabs, the parked workspaces and what the last run
+/// left to restore.
+pub(crate) struct Session {
+    pub(crate) tabs: Vec<Tab>,
+    pub(crate) active: usize,
+    pub(crate) ws_name: String,
+    /// Workspaces not in front, in logical order.
+    pub(crate) parked: Vec<Workspace>,
+    pub(crate) ws_idx: usize,
+    pub(crate) rename: Option<Rename>,
+    pub(crate) restore: Option<crate::state::Layout>,
+    pub(crate) spawned: bool,
+    pub(crate) boot: std::time::Instant,
+    pub(crate) eof: bool,
+}
+
+impl Session {
+    pub(crate) fn new(initial: Tab) -> Session {
+        Session {
+            tabs: vec![initial],
+            active: 0,
+            ws_name: String::new(),
+            parked: Vec::new(),
+            ws_idx: 0,
+            rename: None,
+            restore: None,
+            spawned: false,
+            boot: std::time::Instant::now(),
+            eof: false,
+        }
+    }
+
+    /// Wraps the current session to park it.
+    pub(crate) fn take_workspace(&mut self) -> Workspace {
+        Workspace {
+            tabs: std::mem::take(&mut self.tabs),
+            active: self.active,
+            name: std::mem::take(&mut self.ws_name),
+        }
+    }
+
+    /// Hands the contents back into the slot of the current session.
+    pub(crate) fn put_workspace(&mut self, w: Workspace) {
+        self.tabs = w.tabs;
+        self.active = w.active.min(self.tabs.len().saturating_sub(1));
+        self.ws_name = w.name;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -813,5 +904,49 @@ mod tests {
         assert_eq!(ws_below(0, 3), 1);
         assert_eq!(ws_below(2, 3), 2, "already last");
         assert_eq!(ws_below(0, 1), 0, "a single workspace");
+    }
+
+    /// A workspace with one empty tab — no pty, no window: enough for the
+    /// bookkeeping of the order.
+    fn workspace(name: &str) -> Workspace {
+        Workspace {
+            tabs: vec![Tab::new(10, 4)],
+            active: 0,
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_dragged_workspace_lands_where_it_was_dropped() {
+        // `B49`: three in the list, the middle one in front
+        let mut all = vec![workspace("0"), workspace("1"), workspace("2")];
+        let mut front = 1;
+        reorder(&mut all, &mut front, 0, 2);
+        let order: Vec<&str> = all.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(order, vec!["1", "2", "0"], "the dragged one comes out");
+        assert_eq!(front, 0, "the front keeps the text it was showing");
+
+        // — and when the front is the one dragged, it lands where it was dropped
+        let mut all = vec![workspace("0"), workspace("1"), workspace("2")];
+        let mut front = 1;
+        reorder(&mut all, &mut front, 1, 2);
+        let order: Vec<&str> = all.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(order, vec!["0", "2", "1"]);
+        assert_eq!(front, 2, "the front followed itself");
+    }
+
+    #[test]
+    fn a_new_workspace_leaves_the_others_where_they_were() {
+        // `B54`: three workspaces, the middle one in front, so `parked` holds
+        // the other two in logical order
+        let mut parked = vec![workspace("0"), workspace("2")];
+        let new_front = park_front(&mut parked, workspace("1"), 1);
+        let order: Vec<&str> = parked.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["0", "1", "2"],
+            "the one left behind keeps its place in the order"
+        );
+        assert_eq!(new_front, 3, "and the new workspace is the last one");
     }
 }
