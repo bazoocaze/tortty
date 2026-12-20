@@ -23,6 +23,7 @@ mod prof;
 mod pty;
 mod render;
 mod search_session;
+mod session;
 mod shape;
 mod state;
 

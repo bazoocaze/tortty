@@ -16,8 +16,9 @@ use crate::platform;
 use crate::prof;
 use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
+use crate::session::{Mark, FLASH_DUR};
 
-use super::{debug_read_only, notice_config, App, Mark, UserEvent, BLINK_MS, FLASH_DUR};
+use super::{debug_read_only, notice_config, App, UserEvent, BLINK_MS};
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {

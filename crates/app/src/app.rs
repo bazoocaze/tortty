@@ -28,6 +28,7 @@ use crate::prof;
 use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
 use crate::search_session::SearchSession;
+use crate::session::{Mark, Presence, PumpOut, FLASH_DUR};
 
 mod event;
 
@@ -60,44 +61,6 @@ pub enum UserEvent {
     Wake,
     /// Request from the debug socket: `(JSON line, reply channel)`.
     Debug(String, Sender<String>),
-}
-
-/// What a tab's `pump` asks the app to do: window urgency and audible beeps
-/// (a toast is the caller's decision — a parked tab keeps its news to itself).
-/// Executed by the caller so the tab logic stays borrow-free.
-#[derive(Default)]
-struct PumpOut {
-    /// The window does not have the focus: the only case where the app asks the
-    /// window manager for attention.
-    urgency: bool,
-    beeps: u32,
-}
-
-/// Where the user is, from the point of view of one tab. The notification's
-/// mark is decided by this, never by who sent it.
-#[derive(Copy, Clone, Debug)]
-struct Presence {
-    /// This tab is the one on screen.
-    tab_visible: bool,
-    window_focused: bool,
-}
-
-impl Presence {
-    /// The user is looking at this tab: the mark is an echo (800 ms), not a badge.
-    fn watched(self) -> bool {
-        self.tab_visible && self.window_focused
-    }
-}
-
-/// The tab's alert mark: one drawing (the bell on the label), two lifetimes.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum Mark {
-    /// Nothing to say.
-    None,
-    /// The user was watching: shown for `FLASH_DUR` from this instant.
-    Fading(std::time::Instant),
-    /// The user was elsewhere: stays until the tab is visited.
-    UntilVisit,
 }
 
 /// Why a copy can fail at all: `arboard` speaks X11, so a session with no
@@ -139,11 +102,6 @@ fn notice_config(errs: &[tortty_core::config::Error], kept: bool) -> String {
 
 /// Blink period (cursor and SGR 5). Half "on", half "off".
 const BLINK_MS: u64 = 500;
-
-/// How long the mark echoes on a tab the user is already watching: long enough
-/// to be seen, short enough not to become a badge. A tab the user is *not*
-/// watching keeps its mark until they visit it (`Mark`).
-const FLASH_DUR: Duration = Duration::from_millis(800);
 
 /// Slot, in `parked`, of the workspace that takes the place of the one in front
 /// when it closes (`B62`).
