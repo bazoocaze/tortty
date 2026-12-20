@@ -2,7 +2,7 @@
 //! layout they save and restore.
 
 use std::fmt::Write as _;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use tortty_core::config::Bell;
@@ -11,6 +11,7 @@ use tortty_core::{Anchor, Span, Term};
 use crate::app::KeyIn;
 use crate::log;
 use crate::platform;
+use crate::prof;
 use crate::pty::Pty;
 
 /// What a tab's `pump` asks the app to do: window urgency and audible beeps
@@ -564,6 +565,26 @@ pub(crate) struct Session {
     pub(crate) eof: bool,
 }
 
+/// O que um drain deve ao App: o componente não tem renderer, janela, toast
+/// nem clipboard. `None`/false = nada a fazer.
+#[derive(Default)]
+pub(crate) struct DrainOut {
+    /// `theme_dirty` foi baixado neste feed: o App aplica no renderer.
+    pub(crate) theme: Option<tortty_core::config::Theme>,
+    /// O título OSC do tab ativo mudou: `sync_title` antes do pump (como hoje).
+    pub(crate) title: bool,
+    pub(crate) beeps: u32,
+    pub(crate) urgency: bool,
+    /// O tab ativo realimentou: `sync_title` depois do pump (como hoje).
+    pub(crate) refresh_title: bool,
+    /// `take_refused()` do feed: vira toast "Image refused".
+    pub(crate) refused: Option<&'static str>,
+    /// `take_clipboard()` do feed: o App aplica no `Clip`.
+    pub(crate) clipboard: Option<tortty_core::term::ClipboardOp>,
+    /// `Some(novo)` só quando o feed do tab ativo pede recomputar o SGR 5.
+    pub(crate) blink_text: Option<bool>,
+}
+
 /// O que uma tecla no campo de rename pediu.
 pub(crate) struct RenameKeyOut {
     /// A tecla é do campo (o child não a vê).
@@ -1086,6 +1107,241 @@ impl Session {
             ws: self.ws_idx,
             tab: self.active,
         }
+    }
+}
+
+impl Session {
+    fn sync_cmd_clock(term: &mut tortty_core::Term, now_ms: u64, shell_notify_secs: u64) {
+        term.now_ms = now_ms;
+        term.shell_notify_secs = shell_notify_secs;
+    }
+
+    fn cmd_clock(&self, shell_notify_secs: u64) -> (u64, u64) {
+        (self.boot.elapsed().as_millis() as u64, shell_notify_secs)
+    }
+
+    fn read_pty(rx: Option<&Receiver<Vec<u8>>>) -> (Vec<u8>, bool) {
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut eof = false;
+        if let Some(rx) = rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(v) if v.is_empty() => {
+                        eof = true;
+                        break;
+                    },
+                    Ok(v) => bytes.extend_from_slice(&v),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        eof = true;
+                        break;
+                    },
+                }
+            }
+        }
+        (bytes, eof)
+    }
+
+    fn take_osc_title(&mut self, i: usize) -> bool {
+        let title = self.tabs[i].term.title.clone();
+        if title != self.tabs[i].osc_title {
+            let was = i == self.active;
+            self.tabs[i].osc_title = if title == "tortty" {
+                String::new()
+            } else {
+                title
+            };
+            return was;
+        }
+        false
+    }
+
+    fn serve_read_image(tab: &mut Tab, read_image_file: fn(&str, bool) -> Option<Vec<u8>>) {
+        tab.term.serve_images(read_image_file);
+    }
+
+    fn child_out(tab: &mut Tab) {
+        let out = tab.term.take_child_out();
+        if !out.is_empty() {
+            prof::add_write(out.len());
+            if let Some(pty) = tab.pty.as_mut() {
+                if !pty.write(&out) {
+                    prof::add_eagain();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn drain_tab(
+        &mut self,
+        i: usize,
+        bell: Bell,
+        shell_notify_secs: u64,
+        focused: bool,
+        read_image_file: fn(&str, bool) -> Option<Vec<u8>>,
+    ) -> DrainOut {
+        let (bytes, eof) = Self::read_pty(self.tabs[i].rx.as_ref());
+        if eof {
+            self.eof = true;
+        }
+        let mut out = DrainOut::default();
+        if !bytes.is_empty() {
+            // D10: whoever is reading the history cannot be dragged by the
+            // output that arrives — the view moves along with the lines that left.
+            let mark = self.tabs[i].term.mark();
+            let t0 = std::time::Instant::now();
+            let view_before = self.tabs[i].view_off;
+            let alt_before = self.tabs[i].term.in_alt_screen();
+            let (now_ms, floor) = self.cmd_clock(shell_notify_secs);
+            Self::sync_cmd_clock(&mut self.tabs[i].term, now_ms, floor);
+            self.tabs[i].term.clear_written();
+            self.tabs[i].term.feed(&bytes);
+            self.tabs[i].alt_flip(alt_before);
+            drop_sel_under_writes(&mut self.tabs[i]);
+            if prof::enabled() {
+                prof::add_parse(t0.elapsed().as_nanos() as u64, bytes.len());
+            }
+            let who = format!("tab {}", self.tabs[i].id);
+            log_sync(&mut self.tabs[i], &who, view_before, t0);
+            log_trace(&mut self.tabs[i].term, &who);
+            // `OSC 4/10/11/12` touched the colors: the renderer has to know. It
+            // holds for any tab: the theme belongs to the emulator, not the tab.
+            if self.tabs[i].term.theme_dirty {
+                self.tabs[i].term.theme_dirty = false;
+                out.theme = Some(self.tabs[i].term.theme.clone());
+            }
+            // I4: the title the child asked for via OSC 0/2
+            out.title = self.take_osc_title(i);
+            let mut pumped = PumpOut::default();
+            let presence = Presence {
+                tab_visible: i == self.active,
+                window_focused: focused,
+            };
+            self.tabs[i].pump(bell, presence, &mut pumped);
+            out.beeps = pumped.beeps;
+            out.urgency = pumped.urgency;
+            if i == self.active {
+                // the progress may have moved, and under `progress_show = title`
+                // it is part of the label (`sync_title` returns at once when the
+                // text did not change)
+                out.refresh_title = true;
+            }
+            if let Some(msg) = self.tabs[i].term.take_refused() {
+                // `B3`: the protocol that asks has no error channel, so the
+                // owner is told instead of a silence that reads as a broken image
+                out.refused = Some(msg);
+            }
+            // `OSC 52`: the child set the clipboard (a remote `ssh` copies),
+            // parked or front — the drain is per tab
+            out.clipboard = self.tabs[i].term.take_clipboard();
+            Self::serve_read_image(&mut self.tabs[i], read_image_file);
+            if i == self.active {
+                out.blink_text = Some(self.tabs[i].term.grid.iter().any(|r| {
+                    r.cells
+                        .iter()
+                        .any(|c| c.flags & tortty_core::cell::BLINK != 0)
+                }));
+            }
+            if self.tabs[i].view_off > 0 {
+                let off = self.tabs[i].view_off;
+                // only real output moves the reader: a `?2026` repaint is one
+                // frame of what is already on screen, and a `3J` takes the anchor
+                // with it instead of throwing the view at the top (B41)
+                let after = self.tabs[i].term.view_after_output(off, mark);
+                if after != off {
+                    // `B53`: who moved the reader. The window lines cannot say —
+                    // a program that scrolls *between* frames leaves no trace
+                    // there, and that is exactly the case under investigation.
+                    let t = &self.tabs[i].term;
+                    log::line(
+                        log::Level::Info,
+                        "view",
+                        &format!(
+                            "{who} {off}→{after} — scrolled {}→{} (sync {}→{}), gen {}→{}, \
+                             hist {}→{}, open {}",
+                            mark.scrolled(),
+                            t.scrolled,
+                            mark.redraw(),
+                            t.scrolled_sync,
+                            mark.generation(),
+                            t.hist_gen,
+                            mark.history(),
+                            t.scrollback.len(),
+                            t.sync_open().is_some(),
+                        ),
+                    );
+                }
+                self.tabs[i].view_off = after;
+            }
+        }
+        Self::child_out(&mut self.tabs[i]);
+        out
+    }
+
+    pub(crate) fn drain_parked(
+        &mut self,
+        bell: Bell,
+        shell_notify_secs: u64,
+        focused: bool,
+        read_image_file: fn(&str, bool) -> Option<Vec<u8>>,
+    ) -> Vec<DrainOut> {
+        let mut outs = Vec::new();
+        for s in 0..self.parked.len() {
+            for j in 0..self.parked[s].tabs.len() {
+                let (bytes, eof) = Self::read_pty(self.parked[s].tabs[j].rx.as_ref());
+                if eof {
+                    self.eof = true;
+                }
+                if bytes.is_empty() {
+                    continue;
+                }
+                let mark = self.parked[s].tabs[j].term.mark();
+                let t0 = std::time::Instant::now();
+                let view_before = self.parked[s].tabs[j].view_off;
+                let alt_before = self.parked[s].tabs[j].term.in_alt_screen();
+                let (now_ms, floor) = self.cmd_clock(shell_notify_secs);
+                Self::sync_cmd_clock(&mut self.parked[s].tabs[j].term, now_ms, floor);
+                self.parked[s].tabs[j].term.clear_written();
+                self.parked[s].tabs[j].term.feed(&bytes);
+                self.parked[s].tabs[j].alt_flip(alt_before);
+                drop_sel_under_writes(&mut self.parked[s].tabs[j]);
+                if prof::enabled() {
+                    prof::add_parse(t0.elapsed().as_nanos() as u64, bytes.len());
+                }
+                let who = format!("ws {s} tab {}", self.parked[s].tabs[j].id);
+                log_sync(&mut self.parked[s].tabs[j], &who, view_before, t0);
+                log_trace(&mut self.parked[s].tabs[j].term, &who);
+                let mut out = DrainOut::default();
+                if self.parked[s].tabs[j].term.theme_dirty {
+                    self.parked[s].tabs[j].term.theme_dirty = false;
+                    out.theme = Some(self.parked[s].tabs[j].term.theme.clone());
+                }
+                if self.parked[s].tabs[j].view_off > 0 {
+                    let off = self.parked[s].tabs[j].view_off;
+                    // only real output moves the reader: a `?2026` repaint and an
+                    // erased history are handled inside (D10)
+                    self.parked[s].tabs[j].view_off =
+                        self.parked[s].tabs[j].term.view_after_output(off, mark);
+                }
+                let mut pumped = PumpOut::default();
+                // a parked tab is in a workspace nobody is looking at
+                let presence = Presence {
+                    tab_visible: false,
+                    window_focused: focused,
+                };
+                self.parked[s].tabs[j].pump(bell, presence, &mut pumped);
+                out.beeps = pumped.beeps;
+                out.urgency = pumped.urgency;
+                // no toast: a parked tab must not write over the foreground
+                // `OSC 52` still lands: a remote copy in a parked tab copies
+                out.refused = self.parked[s].tabs[j].term.take_refused();
+                out.clipboard = self.parked[s].tabs[j].term.take_clipboard();
+                Self::serve_read_image(&mut self.parked[s].tabs[j], read_image_file);
+                Self::child_out(&mut self.parked[s].tabs[j]);
+                outs.push(out);
+            }
+        }
+        outs
     }
 }
 
@@ -1660,5 +1916,60 @@ mod tests {
         assert_eq!(bytes[2], s.tabs[1].term.snapshot());
         assert_eq!(bytes[3], s.parked[1].tabs[0].term.snapshot());
         assert_eq!(bytes[4], s.parked[1].tabs[1].term.snapshot());
+    }
+
+    #[test]
+    fn a_feed_sets_the_clock_and_reports_the_effects_it_owes() {
+        use tortty_core::term::ClipboardOp;
+        let mut s = Session::new(Tab::new(20, 5));
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.tabs[0].rx = Some(rx);
+        tx.send(b"\x1b]52;c;Zm9v\x07\x1b[5mX".to_vec()).unwrap();
+        s.boot = std::time::Instant::now()
+            .checked_sub(Duration::from_millis(50))
+            .unwrap();
+        let out = s.drain_tab(0, Bell::None, 45, true, |_, _| None);
+        assert!(s.tabs[0].term.now_ms >= 50);
+        assert_eq!(s.tabs[0].term.shell_notify_secs, 45);
+        assert_eq!(out.clipboard, Some(ClipboardOp::Clipboard("foo".into())));
+        assert_eq!(out.blink_text, Some(true));
+        assert!(out.refresh_title);
+        assert!(out.theme.is_none());
+        assert!(out.refused.is_none());
+    }
+
+    #[test]
+    fn draining_parked_tabs_reports_the_same_signals_without_a_title() {
+        use tortty_core::term::ClipboardOp;
+        let mut s = Session::new(Tab::new(20, 5));
+        s.parked = vec![workspace("parked")];
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.parked[0].tabs[0].rx = Some(rx);
+        tx.send(b"\x1b]2;parked\x07\x1b]52;c;Zm9v\x07\x1b[5mX".to_vec())
+            .unwrap();
+        s.boot = std::time::Instant::now()
+            .checked_sub(Duration::from_millis(50))
+            .unwrap();
+        let outs = s.drain_parked(Bell::None, 12, true, |_, _| None);
+        assert_eq!(outs.len(), 1);
+        let out = &outs[0];
+        assert_eq!(out.clipboard, Some(ClipboardOp::Clipboard("foo".into())));
+        assert!(out.blink_text.is_none());
+        assert!(!out.title);
+        assert!(!out.refresh_title);
+        assert!(s.parked[0].tabs[0].term.now_ms >= 50);
+        assert_eq!(s.parked[0].tabs[0].osc_title, "");
+    }
+
+    #[test]
+    fn a_closed_channel_is_eof() {
+        let mut s = Session::new(Tab::new(20, 5));
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        s.tabs[0].rx = Some(rx);
+        drop(tx);
+        let out = s.drain_tab(0, Bell::None, 0, true, |_, _| None);
+        assert!(s.eof);
+        assert!(out.blink_text.is_none());
+        assert!(out.clipboard.is_none());
     }
 }

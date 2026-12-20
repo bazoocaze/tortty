@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,8 +29,8 @@ use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
 use crate::search_session::SearchSession;
 use crate::session::{
-    card_alert, drop_legacy_default, drop_sel_under_writes, log_sync, log_trace, restore_order,
-    ws_above, ws_below, CloseOut, Mark, Presence, PumpOut, Session, Tab, WorkspaceOut,
+    card_alert, drop_legacy_default, restore_order, ws_above, ws_below, CloseOut, DrainOut, Mark,
+    Session, Tab, WorkspaceOut,
 };
 
 mod event;
@@ -2196,253 +2196,47 @@ impl App {
     /// and a `yes` in a hidden tab would fill memory. What is reserved to the
     /// active tab is only what is "looking" (blink and view).
     fn drain(&mut self) {
-        for i in 0..self.session.tabs.len() {
-            self.drain_tab(i);
+        let (bell, floor) = (self.opts.cfg.bell, self.opts.cfg.shell_notify_secs);
+        for i in 0..self.session.tabs().len() {
+            let out = self
+                .session
+                .drain_tab(i, bell, floor, self.focused, Self::read_image_file);
+            self.apply_drain(out);
         }
-        self.drain_parked();
-    }
-
-    /// What the core needs before a `feed` and only the app knows: what time
-    /// it is (the core has no clock) and the `133;D` floor (`B74`), straight
-    /// from the config in force. Takes the values, not the
-    /// app: the caller already holds the tab mutably.
-    fn sync_cmd_clock(term: &mut tortty_core::Term, now_ms: u64, shell_notify_secs: u64) {
-        term.now_ms = now_ms;
-        term.shell_notify_secs = shell_notify_secs;
-    }
-
-    /// The two values `sync_cmd_clock` needs, read once per drain.
-    fn cmd_clock(&self) -> (u64, u64) {
-        (
-            self.session.boot.elapsed().as_millis() as u64,
-            self.opts.cfg.shell_notify_secs,
-        )
-    }
-
-    /// Feeds the parked workspaces (`M-K`): a notification in workspace 3 has
-    /// to fire while workspace 1 is in front, and the pty produces whether
-    /// anybody looks. Feed only — no title, blink or draw belongs to a parked
-    /// tab. The view still follows the output so the switch back lands where
-    /// it would have; toasts stay with the foreground tab, badges with whoever
-    /// owns them. Mirrors the signal half of `drain_tab` through the same
-    /// `pump` (hence no second formula for who owes what).
-    fn drain_parked(&mut self) {
-        for s in 0..self.session.parked.len() {
-            for j in 0..self.session.parked[s].tabs.len() {
-                let (bytes, eof) = Self::read_pty(self.session.parked[s].tabs[j].rx.as_ref());
-                if eof {
-                    self.session.eof = true;
-                }
-                if bytes.is_empty() {
-                    continue;
-                }
-                let mark = self.session.parked[s].tabs[j].term.mark();
-                let t0 = std::time::Instant::now();
-                let view_before = self.session.parked[s].tabs[j].view_off;
-                let alt_before = self.session.parked[s].tabs[j].term.in_alt_screen();
-                let (now_ms, floor) = self.cmd_clock();
-                Self::sync_cmd_clock(&mut self.session.parked[s].tabs[j].term, now_ms, floor);
-                self.session.parked[s].tabs[j].term.clear_written();
-                self.session.parked[s].tabs[j].term.feed(&bytes);
-                self.session.parked[s].tabs[j].alt_flip(alt_before);
-                drop_sel_under_writes(&mut self.session.parked[s].tabs[j]);
-                if prof::enabled() {
-                    prof::add_parse(t0.elapsed().as_nanos() as u64, bytes.len());
-                }
-                let who = format!("ws {s} tab {}", self.session.parked[s].tabs[j].id);
-                log_sync(&mut self.session.parked[s].tabs[j], &who, view_before, t0);
-                log_trace(&mut self.session.parked[s].tabs[j].term, &who);
-                if self.session.parked[s].tabs[j].term.theme_dirty {
-                    self.session.parked[s].tabs[j].term.theme_dirty = false;
-                    let theme = self.session.parked[s].tabs[j].term.theme.clone();
-                    if let Some(r) = self.renderer.as_mut() {
-                        r.apply_theme(&theme);
-                    }
-                }
-                if self.session.parked[s].tabs[j].view_off > 0 {
-                    let off = self.session.parked[s].tabs[j].view_off;
-                    // only real output moves the reader: a `?2026` repaint and an
-                    // erased history are handled inside (D10)
-                    self.session.parked[s].tabs[j].view_off = self.session.parked[s].tabs[j]
-                        .term
-                        .view_after_output(off, mark);
-                }
-                let mut pumped = PumpOut::default();
-                let bell = self.opts.cfg.bell;
-                // a parked tab is in a workspace nobody is looking at
-                let presence = Presence {
-                    tab_visible: false,
-                    window_focused: self.focused,
-                };
-                self.session.parked[s].tabs[j].pump(bell, presence, &mut pumped);
-                for _ in 0..pumped.beeps {
-                    Self::beep();
-                }
-                if pumped.urgency {
-                    self.urgency();
-                }
-                // no toast: a parked tab must not write over the foreground
-                // `OSC 52` still lands: a remote copy in a parked tab copies
-                if let Some(msg) = self.session.parked[s].tabs[j].term.take_refused() {
-                    self.toast("Image refused", msg, Severity::Err);
-                }
-                if let Some(op) = self.session.parked[s].tabs[j].term.take_clipboard() {
-                    self.set_clipboard(op);
-                }
-                self.session.parked[s].tabs[j]
-                    .term
-                    .serve_images(Self::read_image_file);
-                let out = self.session.parked[s].tabs[j].term.take_child_out();
-                if !out.is_empty() {
-                    prof::add_write(out.len());
-                    if let Some(pty) = self.session.parked[s].tabs[j].pty.as_mut() {
-                        if !pty.write(&out) {
-                            prof::add_eagain();
-                        }
-                    }
-                }
-            }
+        for out in self
+            .session
+            .drain_parked(bell, floor, self.focused, Self::read_image_file)
+        {
+            self.apply_drain(out);
         }
     }
 
-    /// Non-blocking read of a tab's pty channel. Shared by the front drain
-    /// and the parked one (`M-K` feeds tabs nobody looks at).
-    fn read_pty(rx: Option<&Receiver<Vec<u8>>>) -> (Vec<u8>, bool) {
-        let mut bytes: Vec<u8> = Vec::new();
-        let mut eof = false;
-        if let Some(rx) = rx {
-            loop {
-                match rx.try_recv() {
-                    Ok(v) if v.is_empty() => {
-                        eof = true;
-                        break;
-                    },
-                    Ok(v) => bytes.extend_from_slice(&v),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        eof = true;
-                        break;
-                    },
-                }
+    fn apply_drain(&mut self, out: DrainOut) {
+        if let Some(theme) = out.theme {
+            if let Some(r) = self.renderer.as_mut() {
+                r.apply_theme(&theme);
             }
         }
-        (bytes, eof)
-    }
-
-    fn drain_tab(&mut self, i: usize) {
-        let (bytes, eof) = Self::read_pty(self.session.tabs[i].rx.as_ref());
-        if eof {
-            self.session.eof = true;
+        if out.title {
+            self.sync_title();
         }
-        if !bytes.is_empty() {
-            // D10: whoever is reading the history cannot be dragged by the
-            // output that arrives — the view moves along with the lines that left.
-            let mark = self.session.tabs[i].term.mark();
-            let t0 = std::time::Instant::now();
-            let view_before = self.session.tabs[i].view_off;
-            let alt_before = self.session.tabs[i].term.in_alt_screen();
-            let (now_ms, floor) = self.cmd_clock();
-            Self::sync_cmd_clock(&mut self.session.tabs[i].term, now_ms, floor);
-            self.session.tabs[i].term.clear_written();
-            self.session.tabs[i].term.feed(&bytes);
-            self.session.tabs[i].alt_flip(alt_before);
-            drop_sel_under_writes(&mut self.session.tabs[i]);
-            if prof::enabled() {
-                prof::add_parse(t0.elapsed().as_nanos() as u64, bytes.len());
-            }
-            let who = format!("tab {}", self.session.tabs[i].id);
-            log_sync(&mut self.session.tabs[i], &who, view_before, t0);
-            log_trace(&mut self.session.tabs[i].term, &who);
-            // `OSC 4/10/11/12` touched the colors: the renderer has to know. It
-            // holds for any tab: the theme belongs to the emulator, not the tab.
-            if self.session.tabs[i].term.theme_dirty {
-                self.session.tabs[i].term.theme_dirty = false;
-                let theme = self.session.tabs[i].term.theme.clone();
-                if let Some(r) = self.renderer.as_mut() {
-                    r.apply_theme(&theme);
-                }
-            }
-            // I4: the title the child asked for via OSC 0/2
-            self.take_osc_title(i);
-            let mut pumped = PumpOut::default();
-            let bell = self.opts.cfg.bell;
-            let presence = Presence {
-                tab_visible: i == self.session.active,
-                window_focused: self.focused,
-            };
-            self.session.tabs[i].pump(bell, presence, &mut pumped);
-            for _ in 0..pumped.beeps {
-                Self::beep();
-            }
-            if pumped.urgency {
-                self.urgency();
-            }
-            if i == self.session.active {
-                // the progress may have moved, and under `progress_show = title`
-                // it is part of the label (`sync_title` returns at once when the
-                // text did not change)
-                self.sync_title();
-            }
-            if let Some(msg) = self.session.tabs[i].term.take_refused() {
-                // `B3`: the protocol that asks has no error channel, so the
-                // owner is told instead of a silence that reads as a broken image
-                self.toast("Image refused", msg, Severity::Err);
-            }
-            // `OSC 52`: the child set the clipboard (a remote `ssh` copies),
-            // parked or front — the drain is per tab
-            if let Some(op) = self.session.tabs[i].term.take_clipboard() {
-                self.set_clipboard(op);
-            }
-            self.session.tabs[i]
-                .term
-                .serve_images(Self::read_image_file);
-            if i == self.session.active {
-                self.blink_text = self.session.tabs[i].term.grid.iter().any(|r| {
-                    r.cells
-                        .iter()
-                        .any(|c| c.flags & tortty_core::cell::BLINK != 0)
-                });
-            }
-            if self.session.tabs[i].view_off > 0 {
-                let off = self.session.tabs[i].view_off;
-                // only real output moves the reader: a `?2026` repaint is one
-                // frame of what is already on screen, and a `3J` takes the anchor
-                // with it instead of throwing the view at the top (B41)
-                let after = self.session.tabs[i].term.view_after_output(off, mark);
-                if after != off {
-                    // `B53`: who moved the reader. The window lines cannot say —
-                    // a program that scrolls *between* frames leaves no trace
-                    // there, and that is exactly the case under investigation.
-                    let t = &self.session.tabs[i].term;
-                    log::line(
-                        log::Level::Info,
-                        "view",
-                        &format!(
-                            "{who} {off}→{after} — scrolled {}→{} (sync {}→{}), gen {}→{}, \
-                             hist {}→{}, open {}",
-                            mark.scrolled(),
-                            t.scrolled,
-                            mark.redraw(),
-                            t.scrolled_sync,
-                            mark.generation(),
-                            t.hist_gen,
-                            mark.history(),
-                            t.scrollback.len(),
-                            t.sync_open().is_some(),
-                        ),
-                    );
-                }
-                self.session.tabs[i].view_off = after;
-            }
+        for _ in 0..out.beeps {
+            Self::beep();
         }
-        let out = self.session.tabs[i].term.take_child_out();
-        if !out.is_empty() {
-            prof::add_write(out.len());
-            if let Some(pty) = self.session.tabs[i].pty.as_mut() {
-                if !pty.write(&out) {
-                    prof::add_eagain();
-                }
-            }
+        if out.urgency {
+            self.urgency();
+        }
+        if out.refresh_title {
+            self.sync_title();
+        }
+        if let Some(msg) = out.refused {
+            self.toast("Image refused", msg, Severity::Err);
+        }
+        if let Some(op) = out.clipboard {
+            self.set_clipboard(op);
+        }
+        if let Some(b) = out.blink_text {
+            self.blink_text = b;
         }
     }
 
@@ -4007,25 +3801,6 @@ impl App {
         self.sync_title();
         if let Some(w) = self.window.as_ref() {
             w.request_redraw();
-        }
-    }
-
-    /// The title the child asked for via OSC 0/2 (the shell puts "~/project" and
-    /// `vim` the file name) becoming the tab's title. `tortty` is the default and
-    /// does not count as a request. A program's title is taken as it arrives — the
-    /// `~`/`/` rule below belongs to the cwd fallback, which tortty makes up.
-    fn take_osc_title(&mut self, i: usize) {
-        let title = self.session.tabs[i].term.title.clone();
-        if title != self.session.tabs[i].osc_title {
-            let was = i == self.session.active;
-            self.session.tabs[i].osc_title = if title == "tortty" {
-                String::new()
-            } else {
-                title
-            };
-            if was {
-                self.sync_title();
-            }
         }
     }
 
