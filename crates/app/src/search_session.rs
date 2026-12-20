@@ -775,6 +775,13 @@ mod tests {
         assert_eq!(view.count.as_deref(), Some("2/4"));
         assert_eq!(view.hits, vec![(0, 1, 2, true), (2, 0, 2, false)]);
 
+        // `view_off` subtracts from `scrolled`: with the view scrolled to line 2
+        // and a one-line offset the top is 1, so only the hit on line 2 shows.
+        let mut shifted = Term::new(4, 3);
+        shifted.scrolled = 2;
+        let view = session.search_view(&shifted, 1).expect("open bar view");
+        assert_eq!(view.hits, vec![(1, 0, 2, false)]);
+
         let mut empty = SearchSession::new();
         empty.open_search(&term);
         let view = empty.search_view(&term, 0).expect("empty bar view");

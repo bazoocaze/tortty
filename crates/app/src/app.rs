@@ -4366,8 +4366,6 @@ impl App {
         self.redraw();
     }
 
-    /// Opens the search bar over the scrollback (`M-D`). It starts from the
-    /// last query, which is what makes `Ctrl+Shift+F` useful the second time.
     fn open_search(&mut self) {
         let t = &self.tabs[self.active];
         if let Some(off) = self.search_session.open_search(&t.term) {
@@ -4381,8 +4379,6 @@ impl App {
         self.redraw();
     }
 
-    /// The keys of the search bar: text goes into the query, `Enter` walks the
-    /// matches, `Esc` closes. `true` = the child does not see the key.
     fn search_key(&mut self, k: &KeyIn<'_>) -> bool {
         let out = {
             let t = &self.tabs[self.active];
@@ -4411,6 +4407,9 @@ impl App {
         let t = &self.tabs[self.active];
         let (tab, gen) = (t.id, t.term.abs_gen);
         if let Some(mode) = self.copy.as_mut() {
+            // A query with no match replaces the mode's old search: `n` must
+            // not walk hits of a query that was confirmed and then abandoned.
+            // An empty query was never confirmed, so the mode keeps its own.
             if !s.query.is_empty() {
                 mode.search = Some(LastSearch::of(tab, gen, s));
             }
