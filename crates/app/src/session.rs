@@ -428,10 +428,86 @@ fn dir_title(cwd: &std::path::Path, home: Option<&std::path::Path>) -> Option<St
     }
 }
 
+/// Slot, in `parked`, of the workspace that takes the place of the one in front
+/// when it closes (`B62`).
+///
+/// The logical order is `parked[0..ws_idx]`, the front, `parked[ws_idx..]`, so
+/// the successor is `parked[ws_idx]` — and the predecessor, `parked[ws_idx - 1]`,
+/// when the front was the last. `None` = nothing left: the app closes.
+pub(crate) fn successor_slot(ws_idx: usize, parked: usize) -> Option<usize> {
+    if parked == 0 {
+        return None;
+    }
+    if ws_idx < parked {
+        return Some(ws_idx);
+    }
+    Some(ws_idx.saturating_sub(1))
+}
+
+/// Does this set of tabs hold a notification nobody looked at? The workspace
+/// card says exactly that (`B8`), read from the marks instead of remembered: a
+/// tab that notified while it was watched echoes for `FLASH_DUR` and never
+/// reaches `UntilVisit`, so "I was looking" does not light the card.
+pub(crate) fn card_alert<'a>(tabs: impl IntoIterator<Item = &'a Tab>) -> bool {
+    tabs.into_iter().any(|t| t.mark == Mark::UntilVisit)
+}
+
+/// Where the workspace in front ends up when the one at `from` is moved to
+/// `to` (`B49`): it is only a place in the list, so it follows the removal and
+/// the insertion like any other — unless it is the one being moved.
+pub(crate) fn moved_front(front: usize, from: usize, to: usize) -> usize {
+    if from == front {
+        to
+    } else if from < front && to >= front {
+        front - 1
+    } else if from > front && to <= front {
+        front + 1
+    } else {
+        front
+    }
+}
+
+/// The neighbour above, clamped at the first workspace. The pure half of
+/// `Super+Up` and of `Super+Shift+Up` (`B49`): the App half is
+/// `select_workspace`/`move_workspace`, which already ignore a move to
+/// themselves, so the walk and the carry both stop at the first one.
+pub(crate) fn ws_above(i: usize) -> usize {
+    i.saturating_sub(1)
+}
+
+/// The neighbour below, clamped at the last one. The pure half of `Super+Down`
+/// and of `Super+Shift+Down` (`B49`).
+pub(crate) fn ws_below(i: usize, total: usize) -> usize {
+    (i + 1).min(total.saturating_sub(1))
+}
+
+/// The order in which a saved layout is rebuilt: the workspaces that are not in
+/// front, in the file's order, and the one in front **last** (it is the one that
+/// lives in `tabs`/`active`; the others go to `parked`). The second value is the
+/// logical index the front keeps afterwards — being built last is a matter of
+/// where it is stored, and it must not renumber the session (`B44`).
+pub(crate) fn restore_order(total: usize, ws: usize) -> (Vec<usize>, usize) {
+    let front = ws.min(total.saturating_sub(1));
+    let order = (0..total).filter(|j| *j != front).chain([front]).collect();
+    (order, front)
+}
+
+/// A name remembered by a run before `B43` was not a name: the card was born
+/// saying `workspace {n}`. Reading that back would paint the word on the card
+/// again, and there is no way to tell it from an owner who typed it — so the
+/// one string the program itself used to write is dropped, and only for the
+/// workspace whose number it names.
+pub(crate) fn drop_legacy_default(name: &str, idx: usize) -> String {
+    if name == format!("workspace {}", idx + 1) {
+        String::new()
+    } else {
+        name.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::card_alert;
 
     /// Presence decides the mark, and it decides it the same way for every
     /// sender: watching gives an echo, being elsewhere gives a mark that waits.
@@ -629,5 +705,113 @@ mod tests {
             dir_title(std::path::Path::new("/home/user"), None),
             Some("user".to_string())
         );
+    }
+
+    #[test]
+    fn a_legacy_workspace_name_is_dropped_on_restore() {
+        // what the old default wrote, for the workspace it numbered
+        assert_eq!(drop_legacy_default("workspace 3", 2), String::new());
+        // the number is the workspace's, so another one's default is a name
+        assert_eq!(drop_legacy_default("workspace 3", 1), "workspace 3");
+        // and a real name survives untouched
+        assert_eq!(drop_legacy_default("build", 2), "build");
+        assert_eq!(drop_legacy_default("", 0), "");
+    }
+
+    #[test]
+    fn a_restored_session_keeps_the_order_of_the_file() {
+        // the front is built last, and the parked prefix is every other
+        // workspace in the file's order
+        assert_eq!(restore_order(3, 0), (vec![1, 2, 0], 0));
+        assert_eq!(restore_order(3, 1), (vec![0, 2, 1], 1));
+        assert_eq!(restore_order(3, 2), (vec![0, 1, 2], 2));
+        assert_eq!(restore_order(1, 0), (vec![0], 0));
+        // an index out of range in a hand-edited file climbs back into the list
+        assert_eq!(restore_order(3, 9), (vec![0, 1, 2], 2));
+        // read through the mapping the cards use (`slot` in `wscards`), the
+        // session opens with the logical order of the file — 0, 1, 2, and not
+        // the 1, 2, 0 that leaving the front last produced
+        for front in 0..3 {
+            let (order, front) = restore_order(3, front);
+            let logical = |i: usize| {
+                if i == front {
+                    order[order.len() - 1]
+                } else {
+                    order[if i < front { i } else { i - 1 }]
+                }
+            };
+            assert_eq!((0..3).map(logical).collect::<Vec<_>>(), vec![0, 1, 2]);
+        }
+    }
+
+    /// The workspace card is not a remembered event: it is read from the marks
+    /// of the tabs, so it says the truth wherever the notification arrived and
+    /// whatever the order of the visits (`B8`).
+    #[test]
+    fn the_card_is_read_from_the_marks_of_the_tabs() {
+        let elsewhere = Presence {
+            tab_visible: false,
+            window_focused: true,
+        };
+        let mut quiet = Tab::new(20, 5);
+        let mut loud = Tab::new(20, 5);
+        loud.term.feed(b"\x1b]9;done\x07");
+        let mut out = PumpOut::default();
+        loud.pump(Bell::None, elsewhere, &mut out);
+
+        // a tab that notified with the workspace in front, out of sight: the
+        // case that used to leave the card silent for good
+        let other = Tab::new(20, 5);
+        assert!(!card_alert([&quiet, &other]));
+        assert!(
+            card_alert([&loud]),
+            "a mark that waits is what the card says"
+        );
+
+        // entering the workspace on another tab acknowledges only that tab
+        quiet.visited(std::time::Instant::now());
+        assert!(
+            card_alert([&quiet, &loud]),
+            "the card outlives the visit of a tab that was not the one"
+        );
+
+        // the notified tab itself: the mark echoes and the card goes with it
+        let mut after = Tab::new(20, 5);
+        after.term.feed(b"\x1b]9;done\x07");
+        let mut out = PumpOut::default();
+        after.pump(Bell::None, elsewhere, &mut out);
+        after.visited(std::time::Instant::now());
+        assert!(!card_alert([&after]));
+    }
+
+    #[test]
+    fn a_moved_workspace_carries_the_order_around_it() {
+        // `B49`: the front is a place in the list, so a move on either side of
+        // it shifts it by one — and nothing else does
+        assert_eq!(
+            moved_front(1, 1, 3),
+            3,
+            "the moved one is the front: it lands where it was dropped"
+        );
+        assert_eq!(moved_front(2, 0, 3), 1, "a move from the left past it");
+        assert_eq!(
+            moved_front(1, 3, 0),
+            2,
+            "a move from the right to before it"
+        );
+        assert_eq!(moved_front(1, 3, 4), 1, "a move entirely on its right");
+        assert_eq!(moved_front(3, 0, 1), 3, "a move entirely on its left");
+    }
+
+    /// A walk stops at both ends of the sidebar (`B49`): above the first one
+    /// is the first one, below the last one is the last one — and the carry
+    /// uses the same clamp, so moving the front past either end is a no-op.
+    #[test]
+    fn a_workspace_walk_clamps_at_both_ends() {
+        assert_eq!(ws_above(0), 0, "already first");
+        assert_eq!(ws_above(2), 1);
+        assert_eq!(ws_below(0, 3), 1);
+        assert_eq!(ws_below(2, 3), 2, "already last");
+        assert_eq!(ws_below(0, 1), 0, "a single workspace");
     }
 }

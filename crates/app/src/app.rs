@@ -28,7 +28,10 @@ use crate::prof;
 use crate::pty::Pty;
 use crate::render::{Renderer, Severity};
 use crate::search_session::SearchSession;
-use crate::session::{drop_sel_under_writes, log_sync, log_trace, Mark, Presence, PumpOut, Tab};
+use crate::session::{
+    card_alert, drop_legacy_default, drop_sel_under_writes, log_sync, log_trace, moved_front,
+    restore_order, successor_slot, ws_above, ws_below, Mark, Presence, PumpOut, Tab,
+};
 
 mod event;
 
@@ -102,22 +105,6 @@ fn notice_config(errs: &[tortty_core::config::Error], kept: bool) -> String {
 
 /// Blink period (cursor and SGR 5). Half "on", half "off".
 const BLINK_MS: u64 = 500;
-
-/// Slot, in `parked`, of the workspace that takes the place of the one in front
-/// when it closes (`B62`).
-///
-/// The logical order is `parked[0..ws_idx]`, the front, `parked[ws_idx..]`, so
-/// the successor is `parked[ws_idx]` — and the predecessor, `parked[ws_idx - 1]`,
-/// when the front was the last. `None` = nothing left: the app closes.
-pub(crate) fn successor_slot(ws_idx: usize, parked: usize) -> Option<usize> {
-    if parked == 0 {
-        return None;
-    }
-    if ws_idx < parked {
-        return Some(ws_idx);
-    }
-    Some(ws_idx.saturating_sub(1))
-}
 
 /// What a run reads from the state file (`B61`): the window's geometry, and the
 /// session layout.
@@ -285,14 +272,6 @@ impl Workspace {
     }
 }
 
-/// Does this set of tabs hold a notification nobody looked at? The workspace
-/// card says exactly that (`B8`), read from the marks instead of remembered: a
-/// tab that notified while it was watched echoes for `FLASH_DUR` and never
-/// reaches `UntilVisit`, so "I was looking" does not light the card.
-pub(crate) fn card_alert<'a>(tabs: impl IntoIterator<Item = &'a Tab>) -> bool {
-    tabs.into_iter().any(|t| t.mark == Mark::UntilVisit)
-}
-
 /// Parks the workspace being left at the logical position it occupied and
 /// answers the logical index of the new front (the last one, since the new
 /// workspace is appended to the order).
@@ -300,35 +279,6 @@ pub(crate) fn card_alert<'a>(tabs: impl IntoIterator<Item = &'a Tab>) -> bool {
 /// `parked` holds the workspaces that are **not** in front, in logical order,
 /// so the slot of the front is exactly `at`. Inserting anywhere else renumbers
 /// every workspace after it (`B54`).
-/// Where the workspace in front ends up when the one at `from` is moved to
-/// `to` (`B49`): it is only a place in the list, so it follows the removal and
-/// the insertion like any other — unless it is the one being moved.
-fn moved_front(front: usize, from: usize, to: usize) -> usize {
-    if from == front {
-        to
-    } else if from < front && to >= front {
-        front - 1
-    } else if from > front && to <= front {
-        front + 1
-    } else {
-        front
-    }
-}
-
-/// The neighbour above, clamped at the first workspace. The pure half of
-/// `Super+Up` and of `Super+Shift+Up` (`B49`): the App half is
-/// `select_workspace`/`move_workspace`, which already ignore a move to
-/// themselves, so the walk and the carry both stop at the first one.
-fn ws_above(i: usize) -> usize {
-    i.saturating_sub(1)
-}
-
-/// The neighbour below, clamped at the last one. The pure half of `Super+Down`
-/// and of `Super+Shift+Down` (`B49`).
-fn ws_below(i: usize, total: usize) -> usize {
-    (i + 1).min(total.saturating_sub(1))
-}
-
 /// Removes the workspace at `from` and inserts it at `to`, carrying the one in
 /// front with it (`B49`). The pure half of the move: it is the whole of it that
 /// can be checked without a window.
@@ -4918,30 +4868,6 @@ fn dump_tab(t: &Tab, ativa: bool) -> Vec<String> {
         out.push(t.term.row_text(y).trim_end().to_string());
     }
     out
-}
-
-/// The order in which a saved layout is rebuilt: the workspaces that are not in
-/// front, in the file's order, and the one in front **last** (it is the one that
-/// lives in `tabs`/`active`; the others go to `parked`). The second value is the
-/// logical index the front keeps afterwards — being built last is a matter of
-/// where it is stored, and it must not renumber the session (`B44`).
-fn restore_order(total: usize, ws: usize) -> (Vec<usize>, usize) {
-    let front = ws.min(total.saturating_sub(1));
-    let order = (0..total).filter(|j| *j != front).chain([front]).collect();
-    (order, front)
-}
-
-/// A name remembered by a run before `B43` was not a name: the card was born
-/// saying `workspace {n}`. Reading that back would paint the word on the card
-/// again, and there is no way to tell it from an owner who typed it — so the
-/// one string the program itself used to write is dropped, and only for the
-/// workspace whose number it names.
-fn drop_legacy_default(name: &str, idx: usize) -> String {
-    if name == format!("workspace {}", idx + 1) {
-        String::new()
-    } else {
-        name.to_string()
-    }
 }
 
 #[cfg(test)]

@@ -284,7 +284,7 @@ fn workspace_close_keeps_the_place() -> Result<(), String> {
         ((1, 1), Some(0)),    // 2nd of 2, the last: the 1st is promoted
     ];
     for ((ws_idx, parked), want) in cases {
-        let got = crate::app::successor_slot(ws_idx, parked);
+        let got = crate::session::successor_slot(ws_idx, parked);
         if got != want {
             return Err(format!(
                 "front {ws_idx} of {} ({} parked): got {got:?}, want {want:?}",

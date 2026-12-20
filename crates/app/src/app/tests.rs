@@ -1,5 +1,4 @@
 use super::*;
-use tortty_core::config::Bell;
 
 /// The clipboard carries the file the program sent, not a re-encoding of it:
 /// for `f=100` the bytes are already a PNG, and the copy is a passthrough. A
@@ -133,43 +132,6 @@ fn shift_takes_every_button_back_from_a_child_that_holds_the_mouse() {
     assert!(!escapes_child(MIDDLE, false, true));
 }
 
-#[test]
-fn a_legacy_workspace_name_is_dropped_on_restore() {
-    // what the old default wrote, for the workspace it numbered
-    assert_eq!(drop_legacy_default("workspace 3", 2), String::new());
-    // the number is the workspace's, so another one's default is a name
-    assert_eq!(drop_legacy_default("workspace 3", 1), "workspace 3");
-    // and a real name survives untouched
-    assert_eq!(drop_legacy_default("build", 2), "build");
-    assert_eq!(drop_legacy_default("", 0), "");
-}
-
-#[test]
-fn a_restored_session_keeps_the_order_of_the_file() {
-    // the front is built last, and the parked prefix is every other
-    // workspace in the file's order
-    assert_eq!(restore_order(3, 0), (vec![1, 2, 0], 0));
-    assert_eq!(restore_order(3, 1), (vec![0, 2, 1], 1));
-    assert_eq!(restore_order(3, 2), (vec![0, 1, 2], 2));
-    assert_eq!(restore_order(1, 0), (vec![0], 0));
-    // an index out of range in a hand-edited file climbs back into the list
-    assert_eq!(restore_order(3, 9), (vec![0, 1, 2], 2));
-    // read through the mapping the cards use (`slot` in `wscards`), the
-    // session opens with the logical order of the file — 0, 1, 2, and not
-    // the 1, 2, 0 that leaving the front last produced
-    for front in 0..3 {
-        let (order, front) = restore_order(3, front);
-        let logical = |i: usize| {
-            if i == front {
-                order[order.len() - 1]
-            } else {
-                order[if i < front { i } else { i - 1 }]
-            }
-        };
-        assert_eq!((0..3).map(logical).collect::<Vec<_>>(), vec![0, 1, 2]);
-    }
-}
-
 /// A workspace with one empty tab — no pty, no window: enough for the
 /// bookkeeping of the order.
 fn workspace(name: &str) -> Workspace {
@@ -178,77 +140,6 @@ fn workspace(name: &str) -> Workspace {
         active: 0,
         name: name.to_string(),
     }
-}
-
-/// The workspace card is not a remembered event: it is read from the marks
-/// of the tabs, so it says the truth wherever the notification arrived and
-/// whatever the order of the visits (`B8`).
-#[test]
-fn the_card_is_read_from_the_marks_of_the_tabs() {
-    let elsewhere = Presence {
-        tab_visible: false,
-        window_focused: true,
-    };
-    let mut quiet = Tab::new(20, 5);
-    let mut loud = Tab::new(20, 5);
-    loud.term.feed(b"\x1b]9;done\x07");
-    let mut out = PumpOut::default();
-    loud.pump(Bell::None, elsewhere, &mut out);
-
-    // a tab that notified with the workspace in front, out of sight: the
-    // case that used to leave the card silent for good
-    let other = Tab::new(20, 5);
-    assert!(!card_alert([&quiet, &other]));
-    assert!(
-        card_alert([&loud]),
-        "a mark that waits is what the card says"
-    );
-
-    // entering the workspace on another tab acknowledges only that tab
-    quiet.visited(std::time::Instant::now());
-    assert!(
-        card_alert([&quiet, &loud]),
-        "the card outlives the visit of a tab that was not the one"
-    );
-
-    // the notified tab itself: the mark echoes and the card goes with it
-    let mut after = Tab::new(20, 5);
-    after.term.feed(b"\x1b]9;done\x07");
-    let mut out = PumpOut::default();
-    after.pump(Bell::None, elsewhere, &mut out);
-    after.visited(std::time::Instant::now());
-    assert!(!card_alert([&after]));
-}
-
-#[test]
-fn a_moved_workspace_carries_the_order_around_it() {
-    // `B49`: the front is a place in the list, so a move on either side of
-    // it shifts it by one — and nothing else does
-    assert_eq!(
-        moved_front(1, 1, 3),
-        3,
-        "the moved one is the front: it lands where it was dropped"
-    );
-    assert_eq!(moved_front(2, 0, 3), 1, "a move from the left past it");
-    assert_eq!(
-        moved_front(1, 3, 0),
-        2,
-        "a move from the right to before it"
-    );
-    assert_eq!(moved_front(1, 3, 4), 1, "a move entirely on its right");
-    assert_eq!(moved_front(3, 0, 1), 3, "a move entirely on its left");
-}
-
-/// A walk stops at both ends of the sidebar (`B49`): above the first one
-/// is the first one, below the last one is the last one — and the carry
-/// uses the same clamp, so moving the front past either end is a no-op.
-#[test]
-fn a_workspace_walk_clamps_at_both_ends() {
-    assert_eq!(ws_above(0), 0, "already first");
-    assert_eq!(ws_above(2), 1);
-    assert_eq!(ws_below(0, 3), 1);
-    assert_eq!(ws_below(2, 3), 2, "already last");
-    assert_eq!(ws_below(0, 1), 0, "a single workspace");
 }
 
 #[test]
