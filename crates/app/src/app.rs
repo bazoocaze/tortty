@@ -2642,10 +2642,10 @@ impl App {
         let (cols, rows) = self.grid_from_px(w, h);
         let cell = self.cell_px();
         self.session.resize_tabs(cols, rows, cell);
-        if !self.session.spawned {
+        if !self.session.spawned() {
             if let Some(wake) = self.wake.clone() {
-                self.session.spawned = true;
-                if let Some(layout) = self.session.restore.take() {
+                self.session.mark_spawned();
+                if let Some(layout) = self.session.take_restore() {
                     self.restore_layout(&layout, &wake, cols, rows);
                 } else {
                     self.spawn_shell(cols, rows, wake);
@@ -3274,10 +3274,11 @@ impl App {
             .map_or(crate::chrome::SIDE_DEFAULT, |s| s.side);
         // the layout of the last session (`M-I`): only the owner has one, and a
         // probe (`--cmd`) opens a single tab of its own
-        self.session.restore = remembered
+        let restore = remembered
             .as_ref()
             .filter(|_| read_layout)
             .and_then(|s| s.layout.clone());
+        self.session.set_restore(restore);
         // J2/J4: with no state (or invalid state: monitor unplugged, garbage in
         // the file) it opens at the 980x640 default, not at the grid size —
         // whoever wants an exact grid asks for `--cols/--rows`, which turns the
@@ -3364,26 +3365,19 @@ impl App {
         rows: usize,
     ) {
         let (order, front) = restore_order(l.workspaces.len(), l.ws);
+        let scrollback = self.opts.scrollback;
         for (i, j) in order.iter().copied().enumerate() {
             if i > 0 {
-                let cur = self.session.take_workspace();
-                self.session.parked.push(cur);
-                self.session.ws_idx = self.session.parked.len();
-                let mut tab = Tab::new(cols, rows);
-                tab.term.scrollback_limit = self.opts.scrollback;
-                self.session.tabs = vec![tab];
-                self.session.active = 0;
+                self.session.restore_park_and_open(cols, rows, scrollback);
             }
             let w = &l.workspaces[j];
             // the default name of the runs before `B43` was `workspace {n}`:
             // reading it back would put the word on the card again, so it is
             // dropped as if the workspace had never been renamed
-            self.session.ws_name = drop_legacy_default(&w.name, j);
+            self.session.restore_name(drop_legacy_default(&w.name, j));
             for (k, cwd) in w.cwds.iter().enumerate() {
                 if k > 0 {
-                    let mut tab = Tab::new(cols, rows);
-                    tab.term.scrollback_limit = self.opts.scrollback;
-                    self.session.tabs.push(tab);
+                    self.session.restore_push_tab(cols, rows, scrollback);
                 }
                 // a path that is gone falls back to the default directory
                 let dir = cwd
@@ -3393,16 +3387,17 @@ impl App {
                 self.replay_snapshot(j, k);
                 self.spawn_tab(k, cols, rows, wake.clone(), dir.as_deref(), None);
             }
-            self.session.active = if j == front {
+            let active = if j == front {
                 l.tab.min(w.cwds.len().saturating_sub(1))
             } else {
                 0
             };
+            self.session.restore_set_active(active);
         }
         // the rebuild leaves `ws_idx` at the last position, which turned the
         // workspace in front into the last one and shifted every other left on
         // the next run (`B44`)
-        self.session.ws_idx = front;
+        self.session.restore_set_ws_idx(front);
     }
 
     /// Puts the content of the previous run back into tab `tab` of workspace
@@ -3418,7 +3413,9 @@ impl App {
         let Some(bytes) = crate::state::load_snapshot(ws, tab) else {
             return;
         };
-        let t = &mut self.session.tabs[tab];
+        let Some(t) = self.session.tab_mut(tab) else {
+            return;
+        };
         t.term.feed(&bytes);
         let rows = t.term.rows;
         // bottom left, one scroll for the marker to have a line of its own, and

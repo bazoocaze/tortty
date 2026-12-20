@@ -1396,6 +1396,52 @@ impl Session {
     }
 }
 
+impl Session {
+    pub(crate) fn set_restore(&mut self, layout: Option<crate::state::Layout>) {
+        self.restore = layout;
+    }
+
+    pub(crate) fn take_restore(&mut self) -> Option<crate::state::Layout> {
+        self.restore.take()
+    }
+
+    pub(crate) fn restore_name(&mut self, name: String) {
+        self.ws_name = name;
+    }
+
+    pub(crate) fn restore_park_and_open(&mut self, cols: usize, rows: usize, scrollback: usize) {
+        let cur = self.take_workspace();
+        self.parked.push(cur);
+        self.ws_idx = self.parked.len();
+        let mut tab = Tab::new(cols, rows);
+        tab.term.scrollback_limit = scrollback;
+        self.tabs = vec![tab];
+        self.active = 0;
+    }
+
+    pub(crate) fn restore_push_tab(&mut self, cols: usize, rows: usize, scrollback: usize) {
+        let mut tab = Tab::new(cols, rows);
+        tab.term.scrollback_limit = scrollback;
+        self.tabs.push(tab);
+    }
+
+    pub(crate) fn restore_set_active(&mut self, active: usize) {
+        self.active = active;
+    }
+
+    pub(crate) fn restore_set_ws_idx(&mut self, ws_idx: usize) {
+        self.ws_idx = ws_idx;
+    }
+
+    pub(crate) fn spawned(&self) -> bool {
+        self.spawned
+    }
+
+    pub(crate) fn mark_spawned(&mut self) {
+        self.spawned = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2075,5 +2121,40 @@ mod tests {
         s.resize_tabs(20, 6, (12.0, 24.0));
         assert_eq!(s.tabs[0].view_off, 4);
         assert_eq!(s.tabs[0].term.cell_size, (12, 24));
+    }
+
+    #[test]
+    fn the_spawn_turn_is_consumed_once_and_the_restore_layout_waits() {
+        use crate::state::Layout;
+        let mut s = Session::new(Tab::new(10, 4));
+        s.set_restore(Some(Layout {
+            workspaces: Vec::new(),
+            ws: 0,
+            tab: 0,
+        }));
+        assert!(!s.spawned());
+        assert!(s.restore.is_some(), "the layout waits for the spawn turn");
+        s.mark_spawned();
+        assert!(s.spawned());
+        assert!(s.take_restore().is_some());
+        assert!(s.take_restore().is_none());
+        s.mark_spawned();
+        assert!(s.spawned());
+
+        s.restore_name("first".into());
+        assert_eq!(s.ws_name, "first");
+        s.restore_park_and_open(10, 4, 99);
+        assert_eq!(s.parked.len(), 1);
+        assert_eq!(s.tabs.len(), 1);
+        assert_eq!(s.active, 0);
+        assert_eq!(s.tabs[0].term.scrollback_limit, 99);
+        assert_eq!(s.ws_idx, 1);
+        s.restore_push_tab(10, 4, 77);
+        assert_eq!(s.tabs.len(), 2);
+        assert_eq!(s.tabs[1].term.scrollback_limit, 77);
+        s.restore_set_active(1);
+        assert_eq!(s.active, 1);
+        s.restore_set_ws_idx(2);
+        assert_eq!(s.ws_idx, 2);
     }
 }
