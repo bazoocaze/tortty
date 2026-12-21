@@ -614,8 +614,9 @@ impl Renderer {
                 if ctx.links {
                     self.cache.scan_links(&rows);
                 }
-                let rebuild = self.cache.rebuild_list(&damage, rows.len(), shift);
-                self.cache.repaint(&mut painter, &rows, ctx, Some(&rebuild));
+                let rebuild = self.cache.rebuild_list(&damage, shift);
+                self.cache
+                    .repaint(&mut painter, &rows, ctx, rebuild.as_deref());
             }
             self.cache.concat_into(&mut self.target, chh);
             // `M-D`: the matches are a background override on the grid cells,

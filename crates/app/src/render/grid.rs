@@ -45,7 +45,7 @@ impl Target {
     /// Clears both lists. The splits go back to zero because the list lengths
     /// they were cut from are zero too; the caller marks them again after the
     /// grid is concatenated and before the chrome is built.
-    pub(super) fn clear(&mut self) {
+    fn clear(&mut self) {
         self.mask.clear();
         self.emoji.clear();
         self.img_split = 0;
@@ -80,9 +80,9 @@ impl Target {
 /// Instances of one row: the mask (text, background, decoration) and the colour
 /// emoji, which goes in its own draw call because it has an RGBA atlas.
 #[derive(Default, Clone)]
-pub(super) struct RowQuads {
-    pub(super) mask: Vec<Instance>,
-    pub(super) emoji: Vec<Instance>,
+struct RowQuads {
+    mask: Vec<Instance>,
+    emoji: Vec<Instance>,
 }
 
 /// Is the cell inverted on this row/column? `SGR 7` always inverts; the
@@ -262,15 +262,11 @@ impl RowCache {
 
     /// Rows the damage asked for, after rotating the finished rows with the
     /// screen scroll: a full-screen scroll shifts the cache, and only the ones
-    /// coming in (top or bottom) need a new glyph.
-    pub(super) fn rebuild_list(
-        &mut self,
-        damage: &Damage,
-        rows: usize,
-        shift: isize,
-    ) -> Vec<usize> {
+    /// coming in (top or bottom) need a new glyph. `None` means every row — the
+    /// caller walks the rows itself instead of allocating an index vec.
+    pub(super) fn rebuild_list(&mut self, damage: &Damage, shift: isize) -> Option<Vec<usize>> {
         let Damage::Rows(lines) = damage else {
-            return (0..rows).collect();
+            return None;
         };
         let mut rebuild = lines.clone();
         if shift != 0 {
@@ -297,7 +293,7 @@ impl RowCache {
         }
         rebuild.sort_unstable();
         rebuild.dedup();
-        rebuild
+        Some(rebuild)
     }
 
     /// The search highlight (`M-D`): builds `marks`/`marks_cols` and returns
@@ -521,7 +517,7 @@ impl GridPainter<'_> {
 
     /// Face and attributes that define a shaping run, plus the inversion
     /// (selection/SGR 7), which swaps the colour and therefore splits runs.
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::type_complexity)] // the run key: (face, bold, italic, swap)
     fn style(
         &self,
         cell: &Cell,
