@@ -122,7 +122,7 @@ per category, in order).
   (`#[test]` table at the end of the module, test name = what it guarantees).
 - Task files go in `tasks/TASK-<slug>.md` (gitignored).
 - Task files catalog: `tasks/CATALOG.md`.
-- Done tasks: `tasks/DONE-TASK-<slug>.md` (gitignored). Remove from the catalog.
+- Done tasks: `tasks/done/DONE-TASK-<slug>.md` (gitignored). Remove from the catalog.
 
 ## Text style
 
