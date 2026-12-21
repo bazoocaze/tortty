@@ -256,7 +256,8 @@ fn blit(
 
 #[cfg(test)]
 mod checks_img {
-    use super::{crop, decode_png, encode_png};
+    use super::{compose, crop, decode_png, encode_png};
+    use tortty_core::graphics::{Animation, Format, Frame, Image, Step};
 
     /// A 2x2 PNG of the given shape. `trns` is the transparent colour of the
     /// format (RGB or gray), which the decoder is expected to turn into alpha.
@@ -397,5 +398,56 @@ mod checks_img {
         );
         assert!(crop(3, 2, &px, (0, 1, 1, 2)).is_none(), "past the bottom");
         assert!(crop(3, 2, &px, (0, 0, 0, 1)).is_none(), "nothing to take");
+    }
+
+    /// A 2x1 red picture whose second frame paints a half-transparent green
+    /// pixel over the first one: `X=1` keeps the source bytes, `X=0` blends them
+    /// source-over onto the base frame.
+    fn two_frames(replace: bool) -> Image {
+        Image {
+            id: 1,
+            version: 1,
+            width: 2,
+            height: 1,
+            format: Format::Rgba,
+            data: vec![255, 0, 0, 255, 255, 0, 0, 255],
+            frames: vec![
+                Frame::default(),
+                Frame {
+                    steps: vec![Step {
+                        data: vec![0, 255, 0, 128],
+                        format: Format::Rgba,
+                        width: 1,
+                        height: 1,
+                        at: (0, 0),
+                        replace,
+                        background: 0,
+                        base: Some(1),
+                    }],
+                    gap: None,
+                },
+            ],
+            anim: Animation {
+                current: 2,
+                ..Animation::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_frame_step_overwrites_or_blends_over_its_base() {
+        let (w, h, over) = compose(&two_frames(false), [0, 0, 0]).expect("composes");
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(
+            over,
+            [127, 128, 0, 255, 255, 0, 0, 255],
+            "half alpha blends over the base"
+        );
+        let (_, _, replaced) = compose(&two_frames(true), [0, 0, 0]).expect("composes");
+        assert_eq!(
+            replaced,
+            [0, 255, 0, 128, 255, 0, 0, 255],
+            "replace keeps the source bytes"
+        );
     }
 }

@@ -48,12 +48,16 @@ pub(super) struct ImageLayer {
     refused: Vec<String>,
 }
 
+/// Initial capacity of the image instance buffer, in bytes: one batch of
+/// instances without a reallocation.
+const INITIAL: usize = 1 << 16;
+
 impl ImageLayer {
     pub(super) fn new(device: &wgpu::Device) -> Self {
         let (layout, sampler) = crate::atlas::bind_image(device);
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("img-instances"),
-            size: 1 << 16,
+            size: INITIAL as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -61,7 +65,7 @@ impl ImageLayer {
             layout,
             sampler,
             buf,
-            cap: 1 << 16,
+            cap: INITIAL,
             instances: Vec::new(),
             ids: Vec::new(),
             below: 0,
@@ -148,7 +152,7 @@ impl ImageLayer {
         self.ids = quads.iter().map(|(id, _)| *id).collect();
         self.instances = quads.into_iter().map(|(_, i)| i).collect();
         let need = self.instances.len() * std::mem::size_of::<Instance>();
-        if let Some(buf) = grow_buffer(gpu.device, &mut self.cap, need, 1 << 16, "img-instances") {
+        if let Some(buf) = grow_buffer(gpu.device, &mut self.cap, need, INITIAL, "img-instances") {
             self.buf = buf;
         }
         if need > 0 {
