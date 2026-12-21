@@ -17,7 +17,7 @@
 ///
 /// Deliberately **not** here are things drawn outside the grid (cursor, tab bar,
 /// sidebar, toast, history badge): they do not live in
-/// [`crate::render::Renderer::per_line`] and are rebuilt every frame anyway.
+/// [`crate::render::grid::RowCache`] and are rebuilt every frame anyway.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Signature {
     /// Which tab/terminal is on screen: switching tabs swaps all the content.

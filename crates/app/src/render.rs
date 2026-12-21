@@ -9,16 +9,14 @@
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use tortty_core::cell::{Cell, INV};
 use tortty_core::config::{Config, Theme};
-use tortty_core::select::Rect;
-use tortty_core::{Color, Term};
+use tortty_core::Color;
 use winit::window::Window;
 
 use crate::atlas::{globals_buffer, globals_layout};
 use crate::glyph::Fonts;
 use crate::prof;
-use crate::view::{Blink, Frame, FrameOutcome, SearchView};
+use crate::view::{Frame, FrameOutcome};
 
 mod chrome_paint;
 mod glyphs;
@@ -26,7 +24,7 @@ mod grid;
 mod images;
 use chrome_paint::{ChromeCtx, ChromeInk, ChromePainter};
 use glyphs::Glyphs;
-use grid::{RowQuads, Target};
+use grid::{break_no_cursor, has_blink, GridPainter, RowCache, RowCtx, Target};
 use images::{ImageLayer, ImgCtx};
 
 /// Background and foreground used when the configuration says nothing.
@@ -40,34 +38,6 @@ struct Instance {
     color: [f32; 4],
     /// u0, v0, u1, v1 — all four equal = solid quad (white pixel).
     uv: [f32; 4],
-}
-
-/// Is the cell inverted on this row/column? `SGR 7` always inverts; the
-/// selection inverts whatever is inside it.
-#[inline]
-fn is_swap(cell: &Cell, sel: Option<Rect>, y: usize, x: usize) -> bool {
-    let inv = cell.flags & INV != 0;
-    let inside = sel.is_some_and(|s| {
-        // a rectangle cuts the same columns on every row; a flow selection only
-        // cuts the first and the last one (`B5`)
-        let in_cols = if s.block {
-            x >= s.c1 && x <= s.c2
-        } else {
-            x >= (if y == s.r1 { s.c1 } else { 0 })
-                && x <= (if y == s.r2 { s.c2 } else { usize::MAX })
-        };
-        y >= s.r1 && y <= s.r2 && in_cols
-    });
-    inv ^ inside
-}
-
-/// Does this glyph exist to touch the one in the neighbour cell?
-///
-/// Box drawing (`─ ┼ │`, what `mc`, `vim` and DEC graphics draw) and block
-/// elements (`▀ ▄ █`, the quote bar of `git` and of `vim`) are meant to tile; the
-/// rest of the text has no such intention and stays where the advance puts it.
-fn tiles(ch: char) -> bool {
-    matches!(ch, '\u{2500}'..='\u{257f}' | '\u{2580}'..='\u{259f}')
 }
 
 pub struct Renderer {
@@ -114,38 +84,8 @@ pub struct Renderer {
     glyphs: Glyphs,
     emoji_buf: wgpu::Buffer,
     emoji_cap: usize,
-    /// `M-D`: 0 = ordinary cell, 1 = a match, 2 = the current match. Rebuilt with
-    /// the frame, indexed `row * cols + col`.
-    marks: Vec<u8>,
-    /// `B69`: the plain-text links of the visible window, as `(col, end)` per view
-    /// row. Rebuilt with the frame and only while Ctrl is held — the modifier that
-    /// both underlines and opens them.
-    row_links: Vec<Vec<(u32, u32)>>,
-    /// The runs of the row `draw_cell` is painting (taken from `row_links`), so the
-    /// per-cell test does not carry a sixth parameter like `cur_mark`.
-    link_mask: Vec<(u32, u32)>,
-    /// The `cols` the mask was built with (not the signature's: the rows are
-    /// painted before the signature is stored).
-    marks_cols: usize,
-    /// Mark of the cell `draw_cell` is painting (the caller knows the row).
-    cur_mark: u8,
-    /// Combining marks of the cell `draw_cell` is painting (`M-U`), and how many.
-    cur_marks: [char; tortty_core::grid::MAX_MARKS],
-    n_marks: usize,
-    /// The whole grapheme cluster of the cell being painted (`B66`): the base and
-    /// everything the row keeps beside it. Empty for a cell with no tail, which
-    /// is almost every cell.
-    cur_cluster: String,
-    /// How many codepoints the cell has beside its base, so the cluster path is
-    /// not even looked for when there are none.
-    n_tail: usize,
-    /// Grid instances, kept **per row**: only the dirty row is rebuilt
-    /// (A17/G17). The final list (`instances`) is their concatenation plus the
-    /// images, the chrome and the cursor, in blend order.
-    per_line: Vec<RowQuads>,
-    /// Signature of the last frame: what changed on the whole screen (see
-    /// `damage`).
-    signature: crate::damage::Signature,
+    /// Per-row cache of the grid, its signature, search marks and link runs.
+    cache: RowCache,
     /// Theme generation: bumps on every `apply_theme` and forces a full rebuild.
     theme_gen: u64,
     /// `state` counters (prof): proof of the damage without looking at the screen.
@@ -440,11 +380,7 @@ impl Renderer {
             globals_bind,
             emoji_buf,
             emoji_cap: 1 << 16,
-            marks: Vec::new(),
-            marks_cols: 0,
-            cur_mark: 0,
-            row_links: Vec::new(),
-            link_mask: Vec::new(),
+            cache: RowCache::new(),
             inst_buf,
             inst_cap,
             fonts,
@@ -463,12 +399,6 @@ impl Renderer {
             img_pipeline,
             images,
             glyphs,
-            cur_marks: ['\0'; tortty_core::grid::MAX_MARKS],
-            n_marks: 0,
-            cur_cluster: String::new(),
-            n_tail: 0,
-            per_line: Vec::new(),
-            signature: crate::damage::Signature::default(),
             theme_gen: 0,
             draw: 0,
             last: "none",
@@ -569,324 +499,11 @@ impl Renderer {
         );
     }
 
-    #[inline]
-    fn color(&self, c: Color, default: (u8, u8, u8)) -> [f32; 3] {
-        let (r, g, b) = tortty_core::color::resolve(c, &self.palette, default);
-        [
-            f32::from(r) / 255.0,
-            f32::from(g) / 255.0,
-            f32::from(b) / 255.0,
-        ]
-    }
-
-    fn push_rect(&self, quads: &mut RowQuads, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
-        let uv = self.glyphs.white_uv();
-        quads.mask.push(Instance {
-            rect: [x, y, w, h],
-            color,
-            uv,
-        });
-    }
-
-    /// The glyph colour of a cell. `M-D`: on the bright amber of the current match
-    /// the theme's text colour vanishes, so that glyph goes dark.
-    fn ink(&self, fg: Color, swap: bool) -> [f32; 3] {
-        if self.cur_mark == 2 {
-            return [0.1, 0.08, 0.0];
-        }
-        self.color(fg, if swap { self.bg } else { self.fg })
-    }
-
-    /// The mark of one cell: 0 none, 1 a match, 2 the current match (`M-D`).
-    fn mark_at(&self, row: usize, col: usize) -> u8 {
-        self.marks
-            .get(row * self.marks_cols + col)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    /// `B69`: the plain-text links of the visible window, into `row_links`.
-    ///
-    /// One scan per frame, over the rows in sight, and only while Ctrl is held.
-    /// Nothing is kept across frames because the text underneath changes without
-    /// telling the renderer — a stale underline over the wrong cells is worse than
-    /// a scan of fifty rows.
-    fn scan_links(&mut self, rows: &[&tortty_core::grid::Row]) {
-        if self.row_links.len() == rows.len() {
-            for slot in &mut self.row_links {
-                slot.clear();
-            }
-        } else {
-            self.row_links.clear();
-            self.row_links.resize(rows.len(), Vec::new());
-        }
-        for link in tortty_core::links::scan(rows) {
-            for run in link.runs {
-                if let Some(slot) = self.row_links.get_mut(run.row) {
-                    let start = u32::try_from(run.col).unwrap_or(u32::MAX);
-                    let end = u32::try_from(run.col.saturating_add(run.len)).unwrap_or(u32::MAX);
-                    slot.push((start, end));
-                }
-            }
-        }
-    }
-
-    /// `true` when column `x` of the row being painted is inside a plain-text
-    /// link (`B69`). The runs of a row are few, so the walk beats a search.
-    fn in_link(&self, x: usize) -> bool {
-        let Ok(x) = u32::try_from(x) else {
-            return false;
-        };
-        self.link_mask
-            .iter()
-            .any(|&(start, end)| start <= x && x < end)
-    }
-
-    /// Glyph + decoration of one cell. The order here is the blend order:
-    /// everything of the text comes before the cursor.
-    /// `glyph` = glyph already resolved by shaping (`face`, `gid`, offset in px).
-    /// `None` means resolve the character through the chain — the single-cell run
-    /// path; a shaping glyph that does not draw also falls back to the chain.
-    #[allow(clippy::too_many_arguments)] // the row target is the buffer the cell draws into; grouping it with the cell would hide which buffer each push goes to
-    fn draw_cell(
-        &mut self,
-        quads: &mut RowQuads,
-        cell: &Cell,
-        x: usize,
-        py: f32,
-        swap: bool,
-        glyph: Option<(usize, u16, f32)>,
-        links: bool,
-    ) {
-        use tortty_core::cell::{
-            BOLD, FAINT, ITALIC, OVERLINE, STRIKE, UL_CURLY, UL_DASHED, UL_DOTTED, UL_DOUBLE,
-        };
-        let cw = self.fonts.cw;
-        let chh = self.fonts.ch;
-        let ascent = self.fonts.ascent;
-        // `bold_as_bright` (opt-in): the glyph of a bold cell in the low half of
-        // the palette takes the bright half — the swapped (reverse video) cell
-        // keeps the palette as it is, because there the glyph colour is the
-        // background
-        let mut fg = cell.fg;
-        if self.bold_as_bright && cell.flags & BOLD != 0 {
-            fg = tortty_core::color::bright(fg);
-        }
-        let fg = if swap { cell.bg } else { fg };
-        let mut c = self.ink(fg, swap);
-        // faint: the same tone with less opacity (Pango used alpha 0.55)
-        let alpha = if cell.flags & FAINT != 0 { 0.55 } else { 1.0 };
-
-        self.paint_glyph(quads, cell, x, py, glyph, [c[0], c[1], c[2], alpha]);
-
-        // `M-U`: a combining mark has no cell of its own — it is drawn over the
-        // one it follows, at the same origin, which is where the font put it
-        if self.n_marks > 0 {
-            let bold = cell.flags & BOLD != 0;
-            let italic = cell.flags & ITALIC != 0;
-            self.paint_marks(quads, x, py, [c[0], c[1], c[2], alpha], bold, italic);
-        }
-
-        // decoration colour: the text one, except SGR 58 (which does not invert)
-        if cell.ul_color != Color::Default {
-            c = self.color(cell.ul_color, self.fg);
-        }
-        if cell.ul != tortty_core::cell::UL_NONE {
-            let base = py + ascent + 1.0;
-            let line = |r: &mut Self, q: &mut RowQuads, x0: f32, w: f32, y: f32, h: f32| {
-                r.push_rect(q, x0, y, w, h, [c[0], c[1], c[2], 1.0]);
-            };
-            match cell.ul {
-                UL_DOUBLE => {
-                    line(self, quads, x as f32 * cw, cw, base, 1.0);
-                    line(self, quads, x as f32 * cw, cw, base + 2.0, 1.0);
-                },
-                UL_CURLY => {
-                    // sinusoidal approximation in 4 pieces; there is no curved
-                    // geometry in the rectangle pipeline
-                    for k in 0..4 {
-                        let dy = if k % 2 == 0 { 0.0 } else { 1.5 };
-                        line(
-                            self,
-                            quads,
-                            x as f32 * cw + k as f32 * cw / 4.0,
-                            cw / 4.0,
-                            base + dy,
-                            1.5,
-                        );
-                    }
-                },
-                UL_DOTTED => {
-                    let mut dx = 0.0;
-                    while dx + 1.0 <= cw {
-                        line(self, quads, x as f32 * cw + dx, 1.0, base, 1.5);
-                        dx += 3.0;
-                    }
-                },
-                UL_DASHED => {
-                    let mut dx = 0.0;
-                    while dx + 2.0 <= cw {
-                        line(self, quads, x as f32 * cw + dx, 2.0, base, 1.5);
-                        dx += 4.0;
-                    }
-                },
-                _ => line(self, quads, x as f32 * cw, cw, base, 1.0), // UL_SINGLE
-            }
-        }
-
-        // strike at the middle of the x height (not the middle of the cell: the
-        // empty descender would leave the line too high)
-        if cell.flags & STRIKE != 0 {
-            let y = py + ascent - chh * 0.18;
-            self.push_rect(quads, x as f32 * cw, y, cw, 1.0, [c[0], c[1], c[2], 1.0]);
-        }
-        if cell.flags & OVERLINE != 0 {
-            self.push_rect(
-                quads,
-                x as f32 * cw,
-                py + 1.0,
-                cw,
-                1.0,
-                [c[0], c[1], c[2], 1.0],
-            );
-        }
-        // `OSC 8` link, or the URL the text spells (`B69`): the underline is the
-        // only thing that says "this text is a link", and it is drawn while Ctrl
-        // is held — the modifier that opens it. A cell with an underline of its
-        // own keeps its style.
-        if links && cell.ul == tortty_core::cell::UL_NONE && (cell.link != 0 || self.in_link(x)) {
-            self.push_rect(
-                quads,
-                x as f32 * cw,
-                py + ascent + 1.0,
-                cw,
-                1.0,
-                [c[0], c[1], c[2], 1.0],
-            );
-        }
-    }
-
     /// What the GPU side refused to draw since the last call. The app turns each
     /// into a toast: with no notice a picture that does not decode is a hole in
     /// the screen that reads as a broken terminal.
     pub fn take_refused(&mut self) -> Vec<String> {
         self.images.take_refused()
-    }
-
-    /// The glyph of one cell, with the two special cases it has: the half-pixel
-    /// overlap that makes box-drawing neighbours meet, and the placeholder cell,
-    /// whose private-use glyph is not drawn at all because an image goes there.
-    fn paint_glyph(
-        &mut self,
-        quads: &mut RowQuads,
-        cell: &Cell,
-        x: usize,
-        py: f32,
-        glyph: Option<(usize, u16, f32)>,
-        colour: [f32; 4],
-    ) {
-        let cw = self.fonts.cw;
-        let ascent = self.fonts.ascent;
-        let alpha = colour[3];
-        let bold = cell.flags & tortty_core::cell::BOLD != 0;
-        let italic = cell.flags & tortty_core::cell::ITALIC != 0;
-        // the placeholder cell is a pixel of an image (`M-L`), which the image
-        // pass draws over it: the glyph itself would be a box
-        if cell.ch == ' ' || cell.ch == tortty_core::placeholder::PLACEHOLDER {
-            return;
-        }
-        let quad = if self.n_tail > 0 {
-            self.glyphs
-                .cluster_quad(&self.fonts, &self.cur_cluster, bold, italic)
-        } else {
-            None
-        }
-        .or_else(|| glyph.and_then(|(face, gid, _)| self.glyphs.quad_gid(&self.fonts, face, gid)))
-        .or_else(|| self.glyphs.quad(&self.fonts, cell.ch, bold, italic));
-        let desloc = glyph.map_or(0.0, |(_, _, dx)| dx);
-        let Some(q) = quad else {
-            return;
-        };
-        let mut gx = x as f32 * cw + desloc + q.left as f32;
-        let mut gw = q.w as f32;
-        // Box drawing and block elements are the glyphs that touch the
-        // neighbour's ink on purpose: at a fractional cell width the antialias of
-        // two neighbours meets with less than full ink, and a dim column shows at
-        // the seam. The quad goes half a pixel wider on each side, so the two
-        // coverages add up instead. A stroke (`│`) does not span the cell and
-        // stays where the advance puts it.
-        if tiles(cell.ch) && gw >= cw - 1.0 {
-            gx -= 0.5;
-            gw += 1.0;
-        }
-        let gy = py + ascent - q.top as f32;
-        // colour emoji gets no tinting: only the cell alpha
-        let (cor, target) = if q.color {
-            ([1.0, 1.0, 1.0, alpha], &mut quads.emoji)
-        } else {
-            (colour, &mut quads.mask)
-        };
-        target.push(Instance {
-            rect: [gx, gy, gw, q.h as f32],
-            color: cor,
-            uv: q.uv,
-        });
-    }
-
-    /// Fills what drawing needs from a cell's tail (`B66`): the cluster as text,
-    /// and how many of its codepoints are plain combining marks. A joiner, a
-    /// selector, a keycap, a skin tone or a joined member is **not** a mark —
-    /// painting those over the base is what drew a square beside the hand.
-    fn set_tail(&mut self, cell: Cell, tail: &[char]) {
-        self.n_tail = tail.len();
-        self.cur_cluster.clear();
-        if tail.is_empty() {
-            self.n_marks = 0;
-            return;
-        }
-        self.cur_cluster.push(cell.ch);
-        self.cur_cluster.extend(tail.iter());
-        let mut n = 0;
-        for ch in tail.iter().filter(|c| tortty_core::grid::is_mark(**c)) {
-            if n == tortty_core::grid::MAX_MARKS {
-                break;
-            }
-            self.cur_marks[n] = *ch;
-            n += 1;
-        }
-        self.n_marks = n;
-    }
-
-    /// The combining marks of the cell being drawn (`M-U`), in `cur_marks`.
-    fn paint_marks(
-        &mut self,
-        quads: &mut RowQuads,
-        x: usize,
-        py: f32,
-        colour: [f32; 4],
-        bold: bool,
-        italic: bool,
-    ) {
-        let cw = self.fonts.cw;
-        let ascent = self.fonts.ascent;
-        for i in 0..self.n_marks {
-            let Some(q) = self
-                .glyphs
-                .quad(&self.fonts, self.cur_marks[i], bold, italic)
-            else {
-                continue;
-            };
-            quads.mask.push(Instance {
-                rect: [
-                    x as f32 * cw + q.left as f32,
-                    py + ascent - q.top as f32,
-                    q.w as f32,
-                    q.h as f32,
-                ],
-                color: colour,
-                uv: q.uv,
-            });
-        }
     }
 
     /// Builds the instances of one frame into the target, in blend order: grid
@@ -936,15 +553,13 @@ impl Renderer {
             view_off,
             sel,
             links,
-            blink: blink.phase && Self::has_blink(&rows),
+            blink: blink.phase && has_blink(&rows),
             theme: self.theme_gen,
             fg: self.fg,
             bg: self.bg,
         };
-        let changed = self.signature != signature;
-        let damage = crate::damage::decide(
+        let (damage, changed) = self.cache.decide(
             &signature,
-            &mut self.signature,
             // the scroll conflict (went up and down in the same frame) cannot
             // rotate the cache: the row that left does not come back, so only the
             // whole screen solves it (B6)
@@ -972,26 +587,45 @@ impl Renderer {
             },
             crate::damage::Damage::Rows(ls) => format!("rows: {}", ls.len()),
         };
-        if self.per_line.len().ne(&rows.len()) {
-            // grid changed size: no reusing the old span
-            self.signature = signature;
-            self.per_line = vec![RowQuads::default(); rows.len()];
-            for (y, row) in rows.iter().enumerate() {
-                self.line(row, y, ctx);
-            }
-        } else {
-            let shift = if term.scroll_conflict {
-                0
-            } else {
-                term.scroll_shift
+        let chh = self.fonts.ch;
+        {
+            let mut painter = GridPainter {
+                fonts: &self.fonts,
+                shaper: &mut self.shaper,
+                glyphs: &mut self.glyphs,
+                palette: &self.palette,
+                fg: self.fg,
+                bg: self.bg,
+                bold_as_bright: self.bold_as_bright,
+                ligatures: self.ligatures,
+                rows_built: &mut self.rows_built,
+                cells_built: &mut self.cells_built,
             };
-            self.rebuild_rows(&damage, &rows, ctx, shift);
+            if self.cache.prepare(rows.len()) {
+                self.cache.repaint(&mut painter, &rows, ctx, None);
+            } else {
+                let shift = if term.scroll_conflict {
+                    0
+                } else {
+                    term.scroll_shift
+                };
+                // `B69`: the plain-text links are a property of the window, not
+                // of a row
+                if ctx.links {
+                    self.cache.scan_links(&rows);
+                }
+                let rebuild = self.cache.rebuild_list(&damage, rows.len(), shift);
+                self.cache.repaint(&mut painter, &rows, ctx, Some(&rebuild));
+            }
+            self.cache.concat_into(&mut self.target, chh);
+            // `M-D`: the matches are a background override on the grid cells,
+            // so the mask has to exist before the rows are painted (see
+            // `paint_line`)
+            if self.cache.set_marks(search, cols, rows.len()) {
+                self.cache.repaint(&mut painter, &rows, ctx, None);
+                self.cache.concat_into(&mut self.target, chh);
+            }
         }
-
-        self.concat_lines();
-        // `M-D`: the matches are a background override on the grid cells, so the
-        // mask has to exist before the rows are painted (see `paint_line`)
-        self.build_marks(search, &rows, cols, ctx);
         // everything after this point belongs to the chrome, which is drawn on
         // top: the colour glyphs of the chrome are the second half of the list
         self.target.mark_emoji_split();
@@ -1053,315 +687,6 @@ impl Renderer {
                 p.menu(mv);
             }
         }
-    }
-
-    /// The search mask plus, when there is one, the rows rebuilt with it: the
-    /// per-row cache was painted without the highlight (`M-D`).
-    fn build_marks(
-        &mut self,
-        search: Option<&SearchView>,
-        rows: &[&tortty_core::grid::Row],
-        cols: usize,
-        ctx: RowCtx,
-    ) {
-        self.marks = marks(search, cols, rows.len());
-        self.marks_cols = cols;
-        if self.marks.iter().any(|m| *m != 0) {
-            self.per_line = vec![RowQuads::default(); rows.len()];
-            for (y, row) in rows.iter().enumerate() {
-                self.line(row, y, ctx);
-            }
-            self.concat_lines();
-        }
-    }
-
-    /// Final list in blend order: grid (per row) → images → chrome → cursor →
-    /// badge → toast. The finished rows are at y = 0; the vertical position comes
-    /// in here, and that is what lets scrolling only shift rows.
-    fn concat_lines(&mut self) {
-        self.target.clear();
-        let chh = self.fonts.ch;
-        for (y, line) in self.per_line.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let dy = y as f32 * chh;
-            for inst in &line.mask {
-                let mut copies = *inst;
-                copies.rect[1] += dy;
-                self.target.mask.push(copies);
-            }
-            for inst in &line.emoji {
-                let mut copies = *inst;
-                copies.rect[1] += dy;
-                self.target.emoji.push(copies);
-            }
-        }
-    }
-
-    /// `true` if any visible cell has SGR 5 (only then does the blink phase force
-    /// the grid to be rebuilt).
-    fn has_blink(rows: &[&tortty_core::grid::Row]) -> bool {
-        rows.iter().any(|r| {
-            r.cells
-                .iter()
-                .any(|c| c.flags & tortty_core::cell::BLINK != 0)
-        })
-    }
-
-    /// Rebuilds what the damage asked for. A full-screen scroll shifts the
-    /// finished rows: only the ones coming in (top or bottom) need a new glyph.
-    fn rebuild_rows(
-        &mut self,
-        damage: &crate::damage::Damage,
-        rows: &[&tortty_core::grid::Row],
-        ctx: RowCtx,
-        shift: isize,
-    ) {
-        // `B69`: the plain-text links are a property of the window, not of a row
-        if ctx.links {
-            self.scan_links(rows);
-        }
-        let crate::damage::Damage::Rows(lines) = damage else {
-            for (y, row) in rows.iter().enumerate() {
-                self.line(row, y, ctx);
-            }
-            return;
-        };
-        let mut rebuild = lines.clone();
-        if shift != 0 {
-            let n = shift.unsigned_abs().min(self.per_line.len());
-            for _ in 0..n {
-                if shift > 0 {
-                    self.per_line.remove(0);
-                    self.per_line.push(RowQuads::default());
-                } else {
-                    self.per_line.pop();
-                    self.per_line.insert(0, RowQuads::default());
-                }
-            }
-            // after rotating by `n` rows, the `n` that came in need a new glyph.
-            // Before, it was `rebuild.push(len - 1)` **inside** the loop: the
-            // index was always the same and only the last row was rebuilt — the
-            // others stayed empty (blank spans in the middle of the screen)
-            let end = self.per_line.len();
-            if shift > 0 {
-                rebuild.extend(end - n..end);
-            } else {
-                rebuild.extend(0..n);
-            }
-        }
-        rebuild.sort_unstable();
-        rebuild.dedup();
-        for y in rebuild {
-            if let Some(row) = rows.get(y) {
-                self.line(row, y, ctx);
-            }
-        }
-    }
-
-    /// Builds one row **relative to the top of the grid** (y = 0). The vertical
-    /// position comes in the concatenation, and that is what allows scrolling the
-    /// screen by shifting the finished row instead of rebuilding the glyphs.
-    fn line(&mut self, row: &tortty_core::grid::Row, y: usize, ctx: RowCtx) {
-        let mut slot = std::mem::take(&mut self.per_line[y]);
-        slot.mask.clear();
-        slot.emoji.clear();
-        self.link_mask.clear();
-        if let Some(spans) = self.row_links.get(y) {
-            self.link_mask.extend_from_slice(spans);
-        }
-        self.paint_line(&mut slot, row, y, ctx);
-        self.per_line[y] = slot;
-    }
-
-    /// Glyphs and decoration of one row, grouped into **runs** of the same face
-    /// and style: it is the run context that makes the font swap each cell's
-    /// glyph for the ligature piece (`calt`). A single-cell run has no context
-    /// and goes straight through the font chain — that is the case of whoever
-    /// paints cell by cell (doom-fire: 2400 runs of 1).
-    fn paint_glyphs(
-        &mut self,
-        quads: &mut RowQuads,
-        row: &tortty_core::grid::Row,
-        y: usize,
-        ctx: RowCtx,
-    ) {
-        let RowCtx {
-            cols,
-            sel,
-            blink,
-            cursor,
-            links,
-        } = ctx;
-        // `y` here is the grid index (selection and cursor), **not** pixels: the
-        // vertical position comes in `concat_linhas`. Adding `y * ch` in both
-        // places painted row `r` at `2r` (A17 after per-row cache)
-        let py = 0.0;
-        let limit = cols.min(row.cells.len());
-        let mut x = 0usize;
-        while x < limit {
-            let cell = row.cells[x];
-            if cell.is_cont() || (cell.flags & tortty_core::cell::BLINK != 0 && !blink.phase) {
-                x += 1;
-                continue;
-            }
-            let (face, bold, italic, swap) = self.style(&cell, sel, y, x);
-            let mut cells = vec![x];
-            let mut text = String::new();
-            text.push(cell.ch);
-            let mut end = x + 1;
-            while end < limit {
-                let c2 = row.cells[end];
-                if c2.is_cont() {
-                    // half of a wide character belongs to the character
-                    end += 1;
-                    continue;
-                }
-                if c2.flags & tortty_core::cell::BLINK != 0 && !blink.phase {
-                    break;
-                }
-                // the cursor breaks the run (see `cursor` in build)
-                if cursor == Some((end, y)) || cursor == Some((end.wrapping_sub(1), y)) {
-                    break;
-                }
-                if self.style(&c2, sel, y, end) != (face, bold, italic, swap) {
-                    break;
-                }
-                cells.push(end);
-                text.push(c2.ch);
-                end += 1;
-            }
-            let glyphs = match face {
-                Some(face) if cells.len() > 1 => {
-                    let cw = self.fonts.cw;
-                    let px = self.fonts.px;
-                    let plan = self.shaper.plan(
-                        self.fonts.face(face),
-                        &text,
-                        &cells,
-                        self.ligatures,
-                        cw,
-                        px,
-                    );
-                    plan.map(|p| (face, p))
-                },
-                _ => None,
-            };
-            for (i, &cx) in cells.iter().enumerate() {
-                let c = row.cells[cx];
-                let glyph = match &glyphs {
-                    Some((face, plan)) => plan.piece_at(i).map(|p| (*face, p.gid, p.x)),
-                    None => None,
-                };
-                self.cur_mark = self.mark_at(y, cx);
-                let swap = self.cur_mark == 0 && is_swap(&c, sel, y, cx);
-                // the tail of this cell, for `draw_cell` (fields instead of a
-                // seventh parameter, the way `cur_mark` already works): the whole
-                // cluster for shaping (`B66`), and — of it — only the plain
-                // combining marks to paint one over the other (`M-U`)
-                self.set_tail(c, row.tail_at(cx));
-                self.draw_cell(quads, &c, cx, py, swap, glyph, links);
-            }
-            x = end;
-        }
-    }
-
-    /// Draws **one** grid row (A17/G17: only runs for dirty rows).
-    fn paint_line(
-        &mut self,
-        quads: &mut RowQuads,
-        row: &tortty_core::grid::Row,
-        y: usize,
-        ctx: RowCtx,
-    ) {
-        let RowCtx { cols, sel, .. } = ctx;
-        let cw = self.fonts.cw;
-        let chh = self.fonts.ch;
-        // relative to the top of the grid: whoever adds `y * ch` is `concat_linhas`
-        let py = 0.0;
-
-        // 1) backgrounds, grouped by colour (one instance per run). Inversion
-        // (SGR 7) and the selection use the same rule: swap fg/bg and resolve the
-        // default through the *other* extreme (otherwise a selection over a cell
-        // without colour would not show up).
-        let mut x = 0usize;
-        while x < cols {
-            let cell = match row.cells.get(x) {
-                Some(c) => *c,
-                None => break,
-            };
-            // `M-D`: a match overrides the cell's own background, and the current
-            // one overrides it with the bright shade
-            let mark = self.mark_at(y, x);
-            let swap = mark == 0 && is_swap(&cell, sel, y, x);
-            let bg = if swap { cell.fg } else { cell.bg };
-            let mut end = x + 1;
-            while end < cols {
-                let Some(c2) = row.cells.get(end) else { break };
-                if self.mark_at(y, end) != mark {
-                    break;
-                }
-                if mark == 0 && is_swap(c2, sel, y, end) != swap {
-                    break;
-                }
-                let bg2 = if swap { c2.fg } else { c2.bg };
-                if mark == 0 && bg2 != bg {
-                    break;
-                }
-                end += 1;
-            }
-            let hit = match mark {
-                2 => Some(CUR_BG),
-                1 => Some(HIT_BG),
-                _ => None,
-            };
-            if let Some(h) = hit {
-                // 0..=255 to 0.0..=1.0: the same conversion `Renderer::color` does
-                let s = |v: u8| f32::from(v) / 255.0;
-                self.push_rect(
-                    quads,
-                    x as f32 * cw,
-                    py,
-                    (end - x) as f32 * cw,
-                    chh,
-                    [s(h.0), s(h.1), s(h.2), 1.0],
-                );
-            } else if swap || bg != Color::Default {
-                let c = self.color(bg, if swap { self.fg } else { self.bg });
-                self.push_rect(
-                    quads,
-                    x as f32 * cw,
-                    py,
-                    (end - x) as f32 * cw,
-                    chh,
-                    [c[0], c[1], c[2], 1.0],
-                );
-            }
-            x = end;
-        }
-
-        self.paint_glyphs(quads, row, y, ctx);
-        self.rows_built = self.rows_built.saturating_add(1);
-        self.cells_built = self.cells_built.saturating_add(cols as u64);
-    }
-
-    /// Face and attributes that define a shaping run, plus the inversion
-    /// (selection/SGR 7), which swaps the colour and therefore splits runs.
-    #[allow(clippy::type_complexity)]
-    fn style(
-        &self,
-        cell: &tortty_core::cell::Cell,
-        sel: Option<Rect>,
-        y: usize,
-        x: usize,
-    ) -> (Option<usize>, bool, bool, bool) {
-        let bold = cell.flags & tortty_core::cell::BOLD != 0;
-        let italic = cell.flags & tortty_core::cell::ITALIC != 0;
-        (
-            self.fonts.face_of(cell.ch, bold, italic),
-            bold,
-            italic,
-            is_swap(cell, sel, y, x),
-        )
     }
 
     /// Uploads both instance buffers (mask and emoji). They grow by doubling:
@@ -1551,50 +876,6 @@ impl Renderer {
     }
 }
 
-/// What the drawing of **one row** needs to know from the frame. It exists so as
-/// not to drag five parameters through `build` → `rebuild_rows` → `line`.
-#[derive(Clone, Copy)]
-struct RowCtx {
-    cols: usize,
-    sel: Option<Rect>,
-    blink: Blink,
-    /// Cursor cell, when it is in this view (breaks the ligature).
-    cursor: Option<(usize, usize)>,
-    /// Ctrl is held: every `OSC 8` link underlines itself, so the reader sees
-    /// what a click would open before clicking it.
-    links: bool,
-}
-
-/// The search highlight (`M-D`): the match background and the current one's. The
-/// bright amber is the current hit, so `Enter` is visible without reading the bar.
-const HIT_BG: (u8, u8, u8) = (0x4a, 0x3d, 0x00);
-const CUR_BG: (u8, u8, u8) = (0xd7, 0xa5, 0x00);
-
-/// `row * cols + col` → 0 (none), 1 (a match) or 2 (the current match).
-fn marks(search: Option<&SearchView>, cols: usize, rows: usize) -> Vec<u8> {
-    let mut m = vec![0u8; cols * rows];
-    let Some(sv) = search else {
-        return m;
-    };
-    for &(row, col, len, current) in &sv.hits {
-        if row >= rows {
-            continue;
-        }
-        let kind = if current { 2 } else { 1 };
-        for c in col..(col + len).min(cols) {
-            m[row * cols + c] = kind;
-        }
-    }
-    m
-}
-
-/// The cursor breaks the ligature: its cell is shaped on its own, otherwise it
-/// paints in the middle of a glyph that covers more than one cell — it is kitty's
-/// `disable_ligatures=cursor`. Outside the view (scrolled) there is no cursor.
-fn break_no_cursor(term: &Term, view_off: usize, rows: usize) -> Option<(usize, usize)> {
-    (view_off == 0 && term.cursor_visible && term.cy < rows).then_some((term.cx, term.cy))
-}
-
 /// Theme colour: `Default` falls back to the program default, the rest resolves
 /// through the palette (the first 16 can come from the configuration file).
 fn theme(cfg: &Config, c: Color, default: (u8, u8, u8)) -> (u8, u8, u8) {
@@ -1623,50 +904,4 @@ fn grow_buffer(
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_swap;
-    use tortty_core::cell::Cell;
-    use tortty_core::select::Rect;
-
-    /// `B5`: the rectangle inverts the same columns on every one of its rows,
-    /// while a flow selection only cuts the first and the last.
-    #[test]
-    fn a_block_inverts_a_column_and_a_flow_inverts_lines() {
-        let cell = Cell::default();
-        let block = Rect {
-            r1: 1,
-            c1: 3,
-            r2: 3,
-            c2: 5,
-            block: true,
-        };
-        assert!(is_swap(&cell, Some(block), 1, 3));
-        assert!(is_swap(&cell, Some(block), 2, 4), "the middle row too");
-        assert!(!is_swap(&cell, Some(block), 2, 6), "outside the column");
-        assert!(!is_swap(&cell, Some(block), 2, 2), "left of the column");
-        assert!(!is_swap(&cell, Some(block), 4, 4), "below the rectangle");
-        let flow = Rect {
-            block: false,
-            ..block
-        };
-        assert!(
-            is_swap(&cell, Some(flow), 2, 4),
-            "a flow selection covers the whole middle row"
-        );
-        assert!(
-            is_swap(&cell, Some(flow), 2, 0),
-            "even where the block does not reach"
-        );
-        assert!(
-            is_swap(&cell, Some(flow), 2, 6),
-            "the middle row of a flow selection is whole"
-        );
-        assert!(
-            !is_swap(&cell, Some(flow), 3, 6),
-            "and its last row stops at the end column"
-        );
-    }
 }
