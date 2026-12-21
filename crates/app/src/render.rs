@@ -6,11 +6,9 @@
 //! no alternation to pay for, and a frame costs what building vertices costs
 //! (tens of µs), not the drawing.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use swash::scale::ScaleContext;
 use tortty_core::cell::{Cell, INV};
 use tortty_core::config::{Config, Theme};
 use tortty_core::select::Rect;
@@ -18,12 +16,14 @@ use tortty_core::term::{sanitize_title, Progress};
 use tortty_core::{Color, Term};
 use winit::window::Window;
 
-use crate::atlas::{bind_atlas, globals_buffer, globals_layout, Atlas};
-use crate::glyph::{self, Fonts};
+use crate::atlas::{globals_buffer, globals_layout};
+use crate::glyph::Fonts;
 use crate::prof;
 use crate::view::{Blink, Frame, FrameOutcome, MenuView, SearchView, TabInfo, ToastText, WsCard};
 
+mod glyphs;
 mod images;
+use glyphs::{Glyphs, CORNER};
 use images::{ImageLayer, ImgCtx};
 
 /// Background and foreground used when the configuration says nothing.
@@ -75,17 +75,6 @@ struct RowQuads {
     emoji: Vec<Instance>,
 }
 
-#[derive(Copy, Clone)]
-struct GlyphQuad {
-    left: i32,
-    top: i32,
-    w: u32,
-    h: u32,
-    uv: [f32; 4],
-    /// Came from the RGBA atlas (colour emoji) instead of the mask.
-    color: bool,
-}
-
 pub struct Renderer {
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
@@ -94,22 +83,13 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     globals_bind: wgpu::BindGroup,
-    atlas_bind: wgpu::BindGroup,
     inst_buf: wgpu::Buffer,
     inst_cap: usize,
-    pub atlas: Atlas,
     pub fonts: Fonts,
-    scale_ctx: ScaleContext,
-    cache: HashMap<(u8, char), Option<GlyphQuad>>,
-    /// Cache of the same glyph resolved by (face, gid) — this is what shaping uses.
-    cache_gid: HashMap<(u8, u16), Option<GlyphQuad>>,
     /// Shaping per row run (ligatures and whatever else the font does).
     shaper: crate::shape::Shaper,
     /// Ligature mode coming from the configuration.
     ligatures: tortty_core::config::Ligatures,
-    /// `uv` of the corner tile in the mask atlas (`B57`); `None` = the atlas
-    /// refused it, and the boxes fall back to square corners.
-    toast_corner: Option<[f32; 4]>,
     /// `bold_as_bright`: bold text on the low half of the palette draws the
     /// bright half (`color::bright`).
     bold_as_bright: bool,
@@ -143,10 +123,7 @@ pub struct Renderer {
     emoji_split: usize,
     img_pipeline: wgpu::RenderPipeline,
     images: ImageLayer,
-    /// RGBA atlas of the colour glyphs (emoji). Same shelf as the mask, but
-    /// coloured: emoji does not accept tinting.
-    emoji: Atlas,
-    emoji_bind: wgpu::BindGroup,
+    glyphs: Glyphs,
     emoji_instances: Vec<Instance>,
     emoji_buf: wgpu::Buffer,
     emoji_cap: usize,
@@ -177,10 +154,6 @@ pub struct Renderer {
     /// How many codepoints the cell has beside its base, so the cluster path is
     /// not even looked for when there are none.
     n_tail: usize,
-    /// Composed cluster glyphs already rasterized, by style and cluster. A family
-    /// or a flag repeats on screen (a listing of emoji, a redraw) and shaping is
-    /// not free.
-    cluster_cache: HashMap<(u8, String), Option<GlyphQuad>>,
     /// Grid instances, kept **per row**: only the dirty row is rebuilt
     /// (A17/G17). The final list (`instances`) is their concatenation plus the
     /// images, the chrome and the cursor, in blend order.
@@ -350,12 +323,8 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
 
-        let mut atlas = Atlas::new(&device);
-        // the toast's rounded corner (`B57`): one anti-aliased quarter disc in the
-        // mask atlas, sampled mirrored by the four corners of every box drawn
-        let toast_corner = atlas.add(CORNER, CORNER, &corner_mask(CORNER));
-        let (atlas_layout, atlas_bind) = bind_atlas(&device, &atlas);
-        let emoji = Atlas::new_rgba(&device);
+        let images = ImageLayer::new(&device);
+        let glyphs = Glyphs::new(&device, images.layout(), images.sampler());
         let emoji_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("emoji-instances"),
             size: (1 << 16) as u64,
@@ -376,7 +345,7 @@ impl Renderer {
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("tortty-layout"),
-            bind_group_layouts: &[Some(&gl), Some(&atlas_layout)],
+            bind_group_layouts: &[Some(&gl), Some(glyphs.mask_layout())],
             immediate_size: 0,
         });
 
@@ -434,23 +403,6 @@ impl Renderer {
             label: Some("tortty-image"),
             source: wgpu::ShaderSource::Wgsl(include_str!("image.wgsl").into()),
         });
-        let images = ImageLayer::new(&device);
-        // emoji uses the image pipeline (filterable texture), so its bind group
-        // has to follow the same layout, not the mask atlas one
-        let emoji_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("emoji-bind"),
-            layout: images.layout(),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&emoji.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(images.sampler()),
-                },
-            ],
-        });
         let img_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("tortty-image-layout"),
             bind_group_layouts: &[Some(&gl), Some(images.layout())],
@@ -501,9 +453,6 @@ impl Renderer {
             pipeline,
             globals,
             globals_bind,
-            atlas_bind,
-            emoji,
-            emoji_bind,
             emoji_instances: Vec::new(),
             emoji_buf,
             emoji_cap: 1 << 16,
@@ -515,16 +464,11 @@ impl Renderer {
             link_mask: Vec::new(),
             inst_buf,
             inst_cap,
-            atlas,
             fonts,
-            scale_ctx: ScaleContext::new(),
-            cache: HashMap::new(),
-            cache_gid: HashMap::new(),
             shaper: crate::shape::Shaper::new(),
             ligatures: tortty_core::config::Ligatures::default(),
             bold_as_bright: cfg.bold_as_bright,
             progress_show: cfg.progress_show,
-            toast_corner,
             instances: Vec::with_capacity(4096),
             palette: cfg.palette256(),
             fg: theme(cfg, cfg.fg, FG),
@@ -537,11 +481,11 @@ impl Renderer {
             emoji_split: 0,
             img_pipeline,
             images,
+            glyphs,
             cur_marks: ['\0'; tortty_core::grid::MAX_MARKS],
             n_marks: 0,
             cur_cluster: String::new(),
             n_tail: 0,
-            cluster_cache: HashMap::new(),
             per_line: Vec::new(),
             signature: crate::damage::Signature::default(),
             theme_gen: 0,
@@ -654,57 +598,6 @@ impl Renderer {
         ]
     }
 
-    /// Quad from the bitmap, in the right atlas (RGBA for emoji, mask for the
-    /// rest). It is the only place that writes to both atlases.
-    fn quad_of(&mut self, b: &glyph::GlyphBitmap, color: bool) -> Option<GlyphQuad> {
-        let uv = if color {
-            self.emoji.add(b.w, b.h, &b.data)
-        } else {
-            self.atlas.add(b.w, b.h, &b.data)
-        }?;
-        Some(GlyphQuad {
-            left: b.left,
-            top: b.top,
-            w: b.w,
-            h: b.h,
-            uv,
-            color,
-        })
-    }
-
-    /// Quad of a glyph **already resolved** by shaping. Cache by (face, gid): the
-    /// same glyph can come from different characters and different runs.
-    fn quad_gid(&mut self, face: usize, gid: u16) -> Option<GlyphQuad> {
-        let key = (face as u8, gid);
-        if let Some(v) = self.cache_gid.get(&key) {
-            return *v;
-        }
-        let bitmap = self.fonts.bitmap_for(&mut self.scale_ctx, face, gid);
-        let quad = bitmap.and_then(|(b, color)| self.quad_of(&b, color));
-        self.cache_gid.insert(key, quad);
-        quad
-    }
-
-    /// Quad resolving the character through the font chain (path without
-    /// shaping: single-cell run, or a glyph that shaping did not draw).
-    fn glyph_quad(&mut self, ch: char, bold: bool, italic: bool) -> Option<GlyphQuad> {
-        // the key is the requested style, not the chosen face: the font chain
-        // decides the face, and the result already comes resolved
-        let key = (u8::from(bold) | (u8::from(italic) << 1), ch);
-        if let Some(v) = self.cache.get(&key) {
-            return *v;
-        }
-        let bitmap = self
-            .fonts
-            .glyph_bitmap(&mut self.scale_ctx, ch, bold, italic);
-        let quad = match bitmap {
-            Some((b, color, _, _)) => self.quad_of(&b, color),
-            None => None,
-        };
-        self.cache.insert(key, quad);
-        quad
-    }
-
     /// A rounded rectangle: a cross of three rects plus the four corner tiles,
     /// sampled with `u`/`v` mirrored (`B57`).
     // x/y/w/h/r are the four edges and the radius of a rectangle: renaming them
@@ -712,7 +605,7 @@ impl Renderer {
     #[allow(clippy::many_single_char_names)]
     fn rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: [f32; 4]) {
         let r = r.min(w / 2.0).min(h / 2.0);
-        let Some([u0, v0, u1, v1]) = self.toast_corner.filter(|_| r > 0.5) else {
+        let Some([u0, v0, u1, v1]) = self.glyphs.corner().filter(|_| r > 0.5) else {
             self.push_rect(x, y, w, h, color);
             return;
         };
@@ -735,7 +628,7 @@ impl Renderer {
     }
 
     fn push_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
-        let uv = self.atlas.uv_white;
+        let uv = self.glyphs.white_uv();
         self.instances.push(Instance {
             rect: [x, y, w, h],
             color,
@@ -767,7 +660,7 @@ impl Renderer {
             if ch == ' ' {
                 continue;
             }
-            if let Some(q) = self.glyph_quad(ch, false, false) {
+            if let Some(q) = self.glyphs.quad(&self.fonts, ch, false, false) {
                 self.instances.push(Instance {
                     rect: [
                         px + q.left as f32,
@@ -790,7 +683,7 @@ impl Renderer {
     fn chrome_bell(&mut self, x: f32, y: f32, fg: [f32; 3]) {
         let cw = self.fonts.cw;
         let ascent = self.fonts.ascent;
-        let Some(q) = self.glyph_quad('\u{1F514}', false, false) else {
+        let Some(q) = self.glyphs.quad(&self.fonts, '\u{1F514}', false, false) else {
             return;
         };
         // centred in the two cells the label reserved
@@ -1490,10 +1383,14 @@ impl Renderer {
         if cell.ch == ' ' || cell.ch == tortty_core::placeholder::PLACEHOLDER {
             return;
         }
-        let quad = self
-            .cluster_quad(bold, italic)
-            .or_else(|| glyph.and_then(|(face, gid, _)| self.quad_gid(face, gid)))
-            .or_else(|| self.glyph_quad(cell.ch, bold, italic));
+        let quad = if self.n_tail > 0 {
+            self.glyphs
+                .cluster_quad(&self.fonts, &self.cur_cluster, bold, italic)
+        } else {
+            None
+        }
+        .or_else(|| glyph.and_then(|(face, gid, _)| self.glyphs.quad_gid(&self.fonts, face, gid)))
+        .or_else(|| self.glyphs.quad(&self.fonts, cell.ch, bold, italic));
         let desloc = glyph.map_or(0.0, |(_, _, dx)| dx);
         let Some(q) = quad else {
             return;
@@ -1548,35 +1445,15 @@ impl Renderer {
         self.n_marks = n;
     }
 
-    /// The glyph of a cell's **whole cluster** (`B66`), when a face composes it
-    /// into one: a family of four is one picture, not four. `None` when no face
-    /// has the ligature, and then the cell is drawn as it was — the base and its
-    /// combining marks.
-    fn cluster_quad(&mut self, bold: bool, italic: bool) -> Option<GlyphQuad> {
-        if self.n_tail == 0 {
-            return None;
-        }
-        let key = (
-            u8::from(bold) | (u8::from(italic) << 1),
-            self.cur_cluster.clone(),
-        );
-        if let Some(hit) = self.cluster_cache.get(&key) {
-            return *hit;
-        }
-        let bitmap =
-            self.fonts
-                .cluster_bitmap(&mut self.scale_ctx, &self.cur_cluster, bold, italic);
-        let quad = bitmap.and_then(|(b, color)| self.quad_of(&b, color));
-        self.cluster_cache.insert(key, quad);
-        quad
-    }
-
     /// The combining marks of the cell being drawn (`M-U`), in `cur_marks`.
     fn paint_marks(&mut self, x: usize, py: f32, colour: [f32; 4], bold: bool, italic: bool) {
         let cw = self.fonts.cw;
         let ascent = self.fonts.ascent;
         for i in 0..self.n_marks {
-            let Some(q) = self.glyph_quad(self.cur_marks[i], bold, italic) else {
+            let Some(q) = self
+                .glyphs
+                .quad(&self.fonts, self.cur_marks[i], bold, italic)
+            else {
                 continue;
             };
             self.instances.push(Instance {
@@ -2169,7 +2046,7 @@ impl Renderer {
     /// the image pipeline and vertex buffer bound.
     fn bind_mask(&self, rp: &mut wgpu::RenderPass<'_>) {
         rp.set_pipeline(&self.pipeline);
-        rp.set_bind_group(1, &self.atlas_bind, &[]);
+        rp.set_bind_group(1, self.glyphs.mask_bind(), &[]);
         rp.set_vertex_buffer(0, self.inst_buf.slice(..));
     }
 
@@ -2182,7 +2059,7 @@ impl Renderer {
     fn paint(&self, rp: &mut wgpu::RenderPass<'_>) {
         rp.set_pipeline(&self.pipeline);
         rp.set_bind_group(0, &self.globals_bind, &[]);
-        rp.set_bind_group(1, &self.atlas_bind, &[]);
+        rp.set_bind_group(1, self.glyphs.mask_bind(), &[]);
         rp.set_vertex_buffer(0, self.inst_buf.slice(..));
         // grid text → images → chrome and cursor. Two spans of the same buffer
         // because the image has its own pipeline (samples RGB).
@@ -2203,11 +2080,11 @@ impl Renderer {
         let emoji_split = self.emoji_split.min(self.emoji_instances.len()) as u32;
         if emoji_split > 0 {
             rp.set_pipeline(&self.img_pipeline);
-            rp.set_bind_group(1, &self.emoji_bind, &[]);
+            rp.set_bind_group(1, self.glyphs.color_bind(), &[]);
             rp.set_vertex_buffer(0, self.emoji_buf.slice(..));
             rp.draw(0..6, 0..emoji_split);
             rp.set_pipeline(&self.pipeline);
-            rp.set_bind_group(1, &self.atlas_bind, &[]);
+            rp.set_bind_group(1, self.glyphs.mask_bind(), &[]);
             rp.set_vertex_buffer(0, self.inst_buf.slice(..));
         }
         if self.images.len() > below {
@@ -2224,11 +2101,11 @@ impl Renderer {
         let emoji_all = self.emoji_instances.len() as u32;
         if emoji_all > emoji_split {
             rp.set_pipeline(&self.img_pipeline);
-            rp.set_bind_group(1, &self.emoji_bind, &[]);
+            rp.set_bind_group(1, self.glyphs.color_bind(), &[]);
             rp.set_vertex_buffer(0, self.emoji_buf.slice(..));
             rp.draw(0..6, emoji_split..emoji_all);
             rp.set_pipeline(&self.pipeline);
-            rp.set_bind_group(1, &self.atlas_bind, &[]);
+            rp.set_bind_group(1, self.glyphs.mask_bind(), &[]);
             rp.set_vertex_buffer(0, self.inst_buf.slice(..));
         }
     }
@@ -2255,8 +2132,7 @@ impl Renderer {
         self.drawn = self.drawn.saturating_add(1);
         self.last = "drawn";
         self.build(f);
-        self.atlas.flush(&self.queue);
-        self.emoji.flush(&self.queue);
+        self.glyphs.flush(&self.queue);
 
         self.upload_instances();
 
@@ -2299,44 +2175,6 @@ impl Renderer {
         }
         FrameOutcome::Drawn
     }
-}
-
-/// Side of the toast's corner tile, in px (`B57`): the radius and the sample
-/// size are the same, so the tile is drawn 1:1 and its antialiasing is not
-/// rescaled.
-const CORNER: u32 = 8;
-
-/// Alpha of a quarter disc filling the top-left of a `CORNER` square, sampled
-/// 4×4 per pixel — the corner of every toast box, mirrored to the other three.
-fn corner_mask(side: u32) -> Vec<u8> {
-    #[allow(clippy::cast_precision_loss)] // 8 px, far below 2^23
-    let radius = side as f32;
-    let mut out = Vec::with_capacity((side * side) as usize);
-    for py in 0..side {
-        for px in 0..side {
-            let mut inside = 0.0_f32;
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    #[allow(clippy::cast_precision_loss)]
-                    let x = px as f32 + (sx as f32 + 0.5) / 4.0;
-                    #[allow(clippy::cast_precision_loss)]
-                    let y = py as f32 + (sy as f32 + 0.5) / 4.0;
-                    let inside_corner = if x <= radius && y <= radius {
-                        let (dx, dy) = (x - radius, y - radius);
-                        dx * dx + dy * dy <= radius * radius
-                    } else {
-                        true
-                    };
-                    if inside_corner {
-                        inside += 1.0;
-                    }
-                }
-            }
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            out.push((inside / 16.0 * 255.0).round() as u8);
-        }
-    }
-    out
 }
 
 /// What the drawing of **one row** needs to know from the frame. It exists so as
