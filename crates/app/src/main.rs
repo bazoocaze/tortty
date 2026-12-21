@@ -26,6 +26,7 @@ mod search_session;
 mod session;
 mod shape;
 mod state;
+mod view;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 

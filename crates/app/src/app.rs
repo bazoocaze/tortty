@@ -26,12 +26,12 @@ use crate::log;
 use crate::platform;
 use crate::prof;
 use crate::pty::Pty;
-use crate::render::{Renderer, Severity};
 use crate::search_session::SearchSession;
 use crate::session::{
     drop_legacy_default, restore_order, ws_above, ws_below, CloseOut, DrainOut, Mark, Session, Tab,
     WorkspaceOut,
 };
+use crate::{render::Renderer, view::Severity};
 
 mod event;
 
@@ -490,12 +490,12 @@ impl App {
 
     /// The sidebar cards (I6), in logical order: the parked ones before the one
     /// in front and the ones after, in the right position.
-    fn wscards(&self) -> Vec<crate::render::WsCard> {
+    fn wscards(&self) -> Vec<crate::view::WsCard> {
         let total = self.session.ws_count();
         let mut cards = Vec::with_capacity(total);
         for (i, w) in self.session.workspaces().enumerate() {
             let editing = self.session.rename_text(i).map(|t| format!("{t}|"));
-            cards.push(crate::render::WsCard {
+            cards.push(crate::view::WsCard {
                 name: editing.unwrap_or_else(|| w.name.to_string()),
                 title: self.shown_title(&w.tabs[w.active]),
                 ativa: i == self.session.ws_idx(),
@@ -567,12 +567,12 @@ impl App {
     }
 
     /// What the bar shows: number, title and BEL alert of each tab.
-    fn tabinfo(&self) -> Vec<crate::render::TabInfo> {
+    fn tabinfo(&self) -> Vec<crate::view::TabInfo> {
         self.session
             .tabs()
             .iter()
             .enumerate()
-            .map(|(i, t)| crate::render::TabInfo {
+            .map(|(i, t)| crate::view::TabInfo {
                 title: self.shown_title(t),
                 ativa: i == self.session.active(),
                 progress: t.term.progress,
@@ -936,7 +936,7 @@ impl App {
     }
 
     /// What the renderer needs to draw the open menu (`M-V`).
-    fn menu_view(&self) -> Option<crate::render::MenuView> {
+    fn menu_view(&self) -> Option<crate::view::MenuView> {
         self.chrome.menu_view(self.chrome_metrics())
     }
 
@@ -2236,15 +2236,15 @@ impl App {
     /// mode's cursor blinks always: it is a mode indicator, not the terminal's
     /// cursor, and the config that mutes the terminal's does not mute the mode
     /// (the same rule tmux follows).
-    fn blink(&self) -> crate::render::Blink {
+    fn blink(&self) -> crate::view::Blink {
         let phase = self.blink_phase;
         if self.copy_mode.active() {
-            return crate::render::Blink {
+            return crate::view::Blink {
                 phase,
                 cursor: phase,
             };
         }
-        crate::render::Blink {
+        crate::view::Blink {
             phase,
             cursor: !self.cursor_blinks() || phase,
         }
@@ -2534,7 +2534,7 @@ impl App {
             self.session.active_tab().view_off,
         );
         let menu = self.menu_view();
-        let frame = crate::render::Frame {
+        let frame = crate::view::Frame {
             tab: self.session.active_tab().id,
             metrics: self.chrome_metrics(),
             term: &self.session.active_tab().term,
@@ -2557,17 +2557,17 @@ impl App {
                 return;
             };
             match renderer.render(&frame) {
-                crate::render::FrameOutcome::Drawn => true,
-                crate::render::FrameOutcome::Reconfigure => {
+                crate::view::FrameOutcome::Drawn => true,
+                crate::view::FrameOutcome::Reconfigure => {
                     let (w, h) = (renderer.config.width, renderer.config.height);
                     renderer.resize(w, h);
                     false
                 },
-                crate::render::FrameOutcome::Fatal => {
+                crate::view::FrameOutcome::Fatal => {
                     self.exiting = true;
                     false
                 },
-                crate::render::FrameOutcome::Skipped => false,
+                crate::view::FrameOutcome::Skipped => false,
             }
         };
         // a picture the GPU side could not draw is said here, the same way the

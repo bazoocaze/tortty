@@ -14,8 +14,9 @@ use crate::glyph::Fonts;
 use crate::log;
 use crate::platform;
 use crate::prof;
-use crate::render::{Renderer, Severity};
+use crate::render::Renderer;
 use crate::session::{Mark, FLASH_DUR};
+use crate::view::Severity;
 
 use super::{debug_read_only, notice_config, App, UserEvent, BLINK_MS};
 

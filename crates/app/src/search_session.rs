@@ -247,7 +247,7 @@ impl SearchSession {
         &self,
         term: &Term,
         view_off: usize,
-    ) -> Option<crate::render::SearchView> {
+    ) -> Option<crate::view::SearchView> {
         let s = self.search.as_ref()?;
         let rows = term.rows;
         let cols = term.cols;
@@ -265,7 +265,7 @@ impl SearchSession {
         // the count chip only exists once there is a query: `[ ]` next to an
         // empty field would say nothing
         let count = (!s.query.is_empty()).then(|| s.count());
-        Some(crate::render::SearchView {
+        Some(crate::view::SearchView {
             hits,
             query: s.query.clone(),
             count,

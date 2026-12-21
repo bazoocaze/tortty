@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::render::{Severity, ToastText};
+use crate::view::{Severity, ToastText};
 
 /// A context menu open at the pointer (`M-V`): which rows it lists, what it
 /// hangs from, and what it was opened **on**. The rows are [`chrome::Item`]s, so
@@ -383,9 +383,9 @@ impl Chrome {
             .map(|state| crate::chrome::Menu::build(m, &state.items, state.anchor, state.at))
     }
 
-    pub(crate) fn menu_view(&self, m: crate::chrome::Metrics) -> Option<crate::render::MenuView> {
+    pub(crate) fn menu_view(&self, m: crate::chrome::Metrics) -> Option<crate::view::MenuView> {
         let state = self.menu.as_ref()?;
-        Some(crate::render::MenuView {
+        Some(crate::view::MenuView {
             layout: self.menu_layout(m)?,
             enabled: state.enabled.clone(),
             hover: state.hover,

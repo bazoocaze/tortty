@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use tortty_core::color::Color;
 use tortty_core::graphics::{Format, Image};
 
-use super::{grow_buffer, Frame, Instance};
+use super::{grow_buffer, Instance};
+use crate::view::Frame;
 
 /// The GPU pieces a texture needs, carried together so the image methods do
 /// not take three parameters each.
