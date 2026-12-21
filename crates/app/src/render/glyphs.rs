@@ -57,6 +57,11 @@ fn corner_mask(side: u32) -> Vec<u8> {
     out
 }
 
+/// Upper bound on cached cluster quads: one screen of distinct clusters fits
+/// (4K-wide grids keep ~2000 cells), and beyond that the map restarts instead
+/// of growing for the life of the session.
+const CLUSTER_CACHE_MAX: usize = 4096;
+
 pub(super) struct Glyphs {
     atlas: Atlas,
     /// RGBA atlas of the colour glyphs (emoji). Same shelf as the mask, but
@@ -220,6 +225,11 @@ impl Glyphs {
         }
         let bitmap = fonts.cluster_bitmap(&mut self.scale_ctx, cluster, bold, italic);
         let quad = bitmap.and_then(|(b, color)| self.add(&b, color));
+        // bounded: clearing drops the keys (the bucket array stays) and costs
+        // only a re-raster on the next use, never a different pixel
+        if self.cluster_cache.len() >= CLUSTER_CACHE_MAX {
+            self.cluster_cache.clear();
+        }
         self.cluster_cache.insert(key, quad);
         quad
     }
