@@ -22,9 +22,11 @@ use crate::view::{Blink, Frame, FrameOutcome, SearchView};
 
 mod chrome_paint;
 mod glyphs;
+mod grid;
 mod images;
 use chrome_paint::{ChromeCtx, ChromeInk, ChromePainter};
 use glyphs::Glyphs;
+use grid::{RowQuads, Target};
 use images::{ImageLayer, ImgCtx};
 
 /// Background and foreground used when the configuration says nothing.
@@ -68,14 +70,6 @@ fn tiles(ch: char) -> bool {
     matches!(ch, '\u{2500}'..='\u{257f}' | '\u{2580}'..='\u{259f}')
 }
 
-/// Instances of one row: the mask (text, background, decoration) and the colour
-/// emoji, which goes in its own draw call because it has an RGBA atlas.
-#[derive(Default, Clone)]
-struct RowQuads {
-    mask: Vec<Instance>,
-    emoji: Vec<Instance>,
-}
-
 pub struct Renderer {
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
@@ -101,7 +95,7 @@ pub struct Renderer {
     /// second is invisible — the app's copy of the config already changed, so the
     /// `state` verb reports the new value while the screen keeps the old one.
     progress_show: tortty_core::config::ProgressShow,
-    instances: Vec<Instance>,
+    target: Target,
     pub palette: Vec<(u8, u8, u8)>,
     /// Effective theme (config + defaults); `build` resolves cell by cell.
     pub fg: (u8, u8, u8),
@@ -115,21 +109,11 @@ pub struct Renderer {
     /// Width of the workspace sidebar in px (0 = a single workspace). Pushes the
     /// grid right: `origin` becomes `pad + side`.
     side: f32,
-    /// Where text ends and images come in (images sit above text and below the
-    /// cursor/chrome, as in kitty).
-    img_split: usize,
-    /// Where the **grid's** colour emoji end and the chrome's begin (`B8`): the
-    /// chrome is drawn after the grid, so its colour glyphs need their own span,
-    /// drawn last.
-    emoji_split: usize,
     img_pipeline: wgpu::RenderPipeline,
     images: ImageLayer,
     glyphs: Glyphs,
-    emoji_instances: Vec<Instance>,
     emoji_buf: wgpu::Buffer,
     emoji_cap: usize,
-    /// Emoji quads of the row being built (relative y, like the mask).
-    emoji_row: Vec<Instance>,
     /// `M-D`: 0 = ordinary cell, 1 = a match, 2 = the current match. Rebuilt with
     /// the frame, indexed `row * cols + col`.
     marks: Vec<u8>,
@@ -454,10 +438,8 @@ impl Renderer {
             pipeline,
             globals,
             globals_bind,
-            emoji_instances: Vec::new(),
             emoji_buf,
             emoji_cap: 1 << 16,
-            emoji_row: Vec::new(),
             marks: Vec::new(),
             marks_cols: 0,
             cur_mark: 0,
@@ -470,7 +452,7 @@ impl Renderer {
             ligatures: tortty_core::config::Ligatures::default(),
             bold_as_bright: cfg.bold_as_bright,
             progress_show: cfg.progress_show,
-            instances: Vec::with_capacity(4096),
+            target: Target::new(),
             palette: cfg.palette256(),
             fg: theme(cfg, cfg.fg, FG),
             bg: theme(cfg, cfg.bg, BG),
@@ -478,8 +460,6 @@ impl Renderer {
             pad: cfg.padding as f32,
             bar: 0.0,
             side: 0.0,
-            img_split: 0,
-            emoji_split: 0,
             img_pipeline,
             images,
             glyphs,
@@ -599,9 +579,9 @@ impl Renderer {
         ]
     }
 
-    fn push_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
+    fn push_rect(&self, quads: &mut RowQuads, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
         let uv = self.glyphs.white_uv();
-        self.instances.push(Instance {
+        quads.mask.push(Instance {
             rect: [x, y, w, h],
             color,
             uv,
@@ -667,8 +647,10 @@ impl Renderer {
     /// `glyph` = glyph already resolved by shaping (`face`, `gid`, offset in px).
     /// `None` means resolve the character through the chain — the single-cell run
     /// path; a shaping glyph that does not draw also falls back to the chain.
+    #[allow(clippy::too_many_arguments)] // the row target is the buffer the cell draws into; grouping it with the cell would hide which buffer each push goes to
     fn draw_cell(
         &mut self,
+        quads: &mut RowQuads,
         cell: &Cell,
         x: usize,
         py: f32,
@@ -695,14 +677,14 @@ impl Renderer {
         // faint: the same tone with less opacity (Pango used alpha 0.55)
         let alpha = if cell.flags & FAINT != 0 { 0.55 } else { 1.0 };
 
-        self.paint_glyph(cell, x, py, glyph, [c[0], c[1], c[2], alpha]);
+        self.paint_glyph(quads, cell, x, py, glyph, [c[0], c[1], c[2], alpha]);
 
         // `M-U`: a combining mark has no cell of its own — it is drawn over the
         // one it follows, at the same origin, which is where the font put it
         if self.n_marks > 0 {
             let bold = cell.flags & BOLD != 0;
             let italic = cell.flags & ITALIC != 0;
-            self.paint_marks(x, py, [c[0], c[1], c[2], alpha], bold, italic);
+            self.paint_marks(quads, x, py, [c[0], c[1], c[2], alpha], bold, italic);
         }
 
         // decoration colour: the text one, except SGR 58 (which does not invert)
@@ -711,13 +693,13 @@ impl Renderer {
         }
         if cell.ul != tortty_core::cell::UL_NONE {
             let base = py + ascent + 1.0;
-            let line = |r: &mut Self, x0: f32, w: f32, y: f32, h: f32| {
-                r.push_rect(x0, y, w, h, [c[0], c[1], c[2], 1.0]);
+            let line = |r: &mut Self, q: &mut RowQuads, x0: f32, w: f32, y: f32, h: f32| {
+                r.push_rect(q, x0, y, w, h, [c[0], c[1], c[2], 1.0]);
             };
             match cell.ul {
                 UL_DOUBLE => {
-                    line(self, x as f32 * cw, cw, base, 1.0);
-                    line(self, x as f32 * cw, cw, base + 2.0, 1.0);
+                    line(self, quads, x as f32 * cw, cw, base, 1.0);
+                    line(self, quads, x as f32 * cw, cw, base + 2.0, 1.0);
                 },
                 UL_CURLY => {
                     // sinusoidal approximation in 4 pieces; there is no curved
@@ -726,6 +708,7 @@ impl Renderer {
                         let dy = if k % 2 == 0 { 0.0 } else { 1.5 };
                         line(
                             self,
+                            quads,
                             x as f32 * cw + k as f32 * cw / 4.0,
                             cw / 4.0,
                             base + dy,
@@ -736,18 +719,18 @@ impl Renderer {
                 UL_DOTTED => {
                     let mut dx = 0.0;
                     while dx + 1.0 <= cw {
-                        line(self, x as f32 * cw + dx, 1.0, base, 1.5);
+                        line(self, quads, x as f32 * cw + dx, 1.0, base, 1.5);
                         dx += 3.0;
                     }
                 },
                 UL_DASHED => {
                     let mut dx = 0.0;
                     while dx + 2.0 <= cw {
-                        line(self, x as f32 * cw + dx, 2.0, base, 1.5);
+                        line(self, quads, x as f32 * cw + dx, 2.0, base, 1.5);
                         dx += 4.0;
                     }
                 },
-                _ => line(self, x as f32 * cw, cw, base, 1.0), // UL_SINGLE
+                _ => line(self, quads, x as f32 * cw, cw, base, 1.0), // UL_SINGLE
             }
         }
 
@@ -755,10 +738,17 @@ impl Renderer {
         // empty descender would leave the line too high)
         if cell.flags & STRIKE != 0 {
             let y = py + ascent - chh * 0.18;
-            self.push_rect(x as f32 * cw, y, cw, 1.0, [c[0], c[1], c[2], 1.0]);
+            self.push_rect(quads, x as f32 * cw, y, cw, 1.0, [c[0], c[1], c[2], 1.0]);
         }
         if cell.flags & OVERLINE != 0 {
-            self.push_rect(x as f32 * cw, py + 1.0, cw, 1.0, [c[0], c[1], c[2], 1.0]);
+            self.push_rect(
+                quads,
+                x as f32 * cw,
+                py + 1.0,
+                cw,
+                1.0,
+                [c[0], c[1], c[2], 1.0],
+            );
         }
         // `OSC 8` link, or the URL the text spells (`B69`): the underline is the
         // only thing that says "this text is a link", and it is drawn while Ctrl
@@ -766,6 +756,7 @@ impl Renderer {
         // own keeps its style.
         if links && cell.ul == tortty_core::cell::UL_NONE && (cell.link != 0 || self.in_link(x)) {
             self.push_rect(
+                quads,
                 x as f32 * cw,
                 py + ascent + 1.0,
                 cw,
@@ -787,6 +778,7 @@ impl Renderer {
     /// whose private-use glyph is not drawn at all because an image goes there.
     fn paint_glyph(
         &mut self,
+        quads: &mut RowQuads,
         cell: &Cell,
         x: usize,
         py: f32,
@@ -830,9 +822,9 @@ impl Renderer {
         let gy = py + ascent - q.top as f32;
         // colour emoji gets no tinting: only the cell alpha
         let (cor, target) = if q.color {
-            ([1.0, 1.0, 1.0, alpha], &mut self.emoji_row)
+            ([1.0, 1.0, 1.0, alpha], &mut quads.emoji)
         } else {
-            (colour, &mut self.instances)
+            (colour, &mut quads.mask)
         };
         target.push(Instance {
             rect: [gx, gy, gw, q.h as f32],
@@ -866,7 +858,15 @@ impl Renderer {
     }
 
     /// The combining marks of the cell being drawn (`M-U`), in `cur_marks`.
-    fn paint_marks(&mut self, x: usize, py: f32, colour: [f32; 4], bold: bool, italic: bool) {
+    fn paint_marks(
+        &mut self,
+        quads: &mut RowQuads,
+        x: usize,
+        py: f32,
+        colour: [f32; 4],
+        bold: bool,
+        italic: bool,
+    ) {
         let cw = self.fonts.cw;
         let ascent = self.fonts.ascent;
         for i in 0..self.n_marks {
@@ -876,7 +876,7 @@ impl Renderer {
             else {
                 continue;
             };
-            self.instances.push(Instance {
+            quads.mask.push(Instance {
                 rect: [
                     x as f32 * cw + q.left as f32,
                     py + ascent - q.top as f32,
@@ -889,9 +889,9 @@ impl Renderer {
         }
     }
 
-    /// Builds the instances of one frame into `instances` and `emoji_instances`,
-    /// in blend order: grid rows, images, chrome, scrollbar, cursor, search bar,
-    /// badge, toast, menu. Called by `render`.
+    /// Builds the instances of one frame into the target, in blend order: grid
+    /// rows, images, chrome, scrollbar, cursor, search bar, badge, toast, menu.
+    /// Called by `render`.
     #[allow(clippy::too_many_lines)] // the frame walks grid then chrome in paint order; one flag more does not split it
     fn build(&mut self, f: &Frame<'_>) {
         let Frame {
@@ -977,7 +977,7 @@ impl Renderer {
             self.signature = signature;
             self.per_line = vec![RowQuads::default(); rows.len()];
             for (y, row) in rows.iter().enumerate() {
-                self.per_line[y] = self.line(row, y, ctx);
+                self.line(row, y, ctx);
             }
         } else {
             let shift = if term.scroll_conflict {
@@ -994,11 +994,11 @@ impl Renderer {
         self.build_marks(search, &rows, cols, ctx);
         // everything after this point belongs to the chrome, which is drawn on
         // top: the colour glyphs of the chrome are the second half of the list
-        self.emoji_split = self.emoji_instances.len();
+        self.target.mark_emoji_split();
 
         // here the grid text ends: the images (H1–H13) come on top of it and
         // below the chrome/cursor, which is kitty's order
-        self.img_split = self.instances.len();
+        self.target.mark_image_split();
         self.images.build(
             f,
             ImgCtx {
@@ -1022,8 +1022,8 @@ impl Renderer {
             let mut p = ChromePainter::new(
                 ctx,
                 ink,
-                &mut self.instances,
-                &mut self.emoji_instances,
+                &mut self.target.mask,
+                &mut self.target.emoji,
                 &mut self.glyphs,
                 &self.fonts,
             );
@@ -1069,7 +1069,7 @@ impl Renderer {
         if self.marks.iter().any(|m| *m != 0) {
             self.per_line = vec![RowQuads::default(); rows.len()];
             for (y, row) in rows.iter().enumerate() {
-                self.per_line[y] = self.line(row, y, ctx);
+                self.line(row, y, ctx);
             }
             self.concat_lines();
         }
@@ -1079,8 +1079,7 @@ impl Renderer {
     /// badge → toast. The finished rows are at y = 0; the vertical position comes
     /// in here, and that is what lets scrolling only shift rows.
     fn concat_lines(&mut self) {
-        self.instances.clear();
-        self.emoji_instances.clear();
+        self.target.clear();
         let chh = self.fonts.ch;
         for (y, line) in self.per_line.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
@@ -1088,12 +1087,12 @@ impl Renderer {
             for inst in &line.mask {
                 let mut copies = *inst;
                 copies.rect[1] += dy;
-                self.instances.push(copies);
+                self.target.mask.push(copies);
             }
             for inst in &line.emoji {
                 let mut copies = *inst;
                 copies.rect[1] += dy;
-                self.emoji_instances.push(copies);
+                self.target.emoji.push(copies);
             }
         }
     }
@@ -1123,7 +1122,7 @@ impl Renderer {
         }
         let crate::damage::Damage::Rows(lines) = damage else {
             for (y, row) in rows.iter().enumerate() {
-                self.per_line[y] = self.line(row, y, ctx);
+                self.line(row, y, ctx);
             }
             return;
         };
@@ -1154,7 +1153,7 @@ impl Renderer {
         rebuild.dedup();
         for y in rebuild {
             if let Some(row) = rows.get(y) {
-                self.per_line[y] = self.line(row, y, ctx);
+                self.line(row, y, ctx);
             }
         }
     }
@@ -1162,20 +1161,16 @@ impl Renderer {
     /// Builds one row **relative to the top of the grid** (y = 0). The vertical
     /// position comes in the concatenation, and that is what allows scrolling the
     /// screen by shifting the finished row instead of rebuilding the glyphs.
-    fn line(&mut self, row: &tortty_core::grid::Row, y: usize, ctx: RowCtx) -> RowQuads {
-        let stored = std::mem::take(&mut self.instances);
-        let stored_color = std::mem::take(&mut self.emoji_row);
-        self.instances.clear();
-        self.emoji_row.clear();
+    fn line(&mut self, row: &tortty_core::grid::Row, y: usize, ctx: RowCtx) {
+        let mut slot = std::mem::take(&mut self.per_line[y]);
+        slot.mask.clear();
+        slot.emoji.clear();
         self.link_mask.clear();
         if let Some(spans) = self.row_links.get(y) {
             self.link_mask.extend_from_slice(spans);
         }
-        self.paint_line(row, y, ctx);
-        RowQuads {
-            mask: std::mem::replace(&mut self.instances, stored),
-            emoji: std::mem::replace(&mut self.emoji_row, stored_color),
-        }
+        self.paint_line(&mut slot, row, y, ctx);
+        self.per_line[y] = slot;
     }
 
     /// Glyphs and decoration of one row, grouped into **runs** of the same face
@@ -1183,7 +1178,13 @@ impl Renderer {
     /// glyph for the ligature piece (`calt`). A single-cell run has no context
     /// and goes straight through the font chain — that is the case of whoever
     /// paints cell by cell (doom-fire: 2400 runs of 1).
-    fn paint_glyphs(&mut self, row: &tortty_core::grid::Row, y: usize, ctx: RowCtx) {
+    fn paint_glyphs(
+        &mut self,
+        quads: &mut RowQuads,
+        row: &tortty_core::grid::Row,
+        y: usize,
+        ctx: RowCtx,
+    ) {
         let RowCtx {
             cols,
             sel,
@@ -1258,14 +1259,20 @@ impl Renderer {
                 // cluster for shaping (`B66`), and — of it — only the plain
                 // combining marks to paint one over the other (`M-U`)
                 self.set_tail(c, row.tail_at(cx));
-                self.draw_cell(&c, cx, py, swap, glyph, links);
+                self.draw_cell(quads, &c, cx, py, swap, glyph, links);
             }
             x = end;
         }
     }
 
     /// Draws **one** grid row (A17/G17: only runs for dirty rows).
-    fn paint_line(&mut self, row: &tortty_core::grid::Row, y: usize, ctx: RowCtx) {
+    fn paint_line(
+        &mut self,
+        quads: &mut RowQuads,
+        row: &tortty_core::grid::Row,
+        y: usize,
+        ctx: RowCtx,
+    ) {
         let RowCtx { cols, sel, .. } = ctx;
         let cw = self.fonts.cw;
         let chh = self.fonts.ch;
@@ -1311,6 +1318,7 @@ impl Renderer {
                 // 0..=255 to 0.0..=1.0: the same conversion `Renderer::color` does
                 let s = |v: u8| f32::from(v) / 255.0;
                 self.push_rect(
+                    quads,
                     x as f32 * cw,
                     py,
                     (end - x) as f32 * cw,
@@ -1320,6 +1328,7 @@ impl Renderer {
             } else if swap || bg != Color::Default {
                 let c = self.color(bg, if swap { self.fg } else { self.bg });
                 self.push_rect(
+                    quads,
                     x as f32 * cw,
                     py,
                     (end - x) as f32 * cw,
@@ -1330,7 +1339,7 @@ impl Renderer {
             x = end;
         }
 
-        self.paint_glyphs(row, y, ctx);
+        self.paint_glyphs(quads, row, y, ctx);
         self.rows_built = self.rows_built.saturating_add(1);
         self.cells_built = self.cells_built.saturating_add(cols as u64);
     }
@@ -1358,7 +1367,7 @@ impl Renderer {
     /// Uploads both instance buffers (mask and emoji). They grow by doubling:
     /// resizing in the middle of drawing cannot reallocate every frame.
     fn upload_instances(&mut self) {
-        let masks = bytemuck::cast_slice::<Instance, u8>(&self.instances);
+        let masks = bytemuck::cast_slice::<Instance, u8>(&self.target.mask);
         if let Some(b) = grow_buffer(
             &self.device,
             &mut self.inst_cap,
@@ -1371,7 +1380,7 @@ impl Renderer {
         if !masks.is_empty() {
             self.queue.write_buffer(&self.inst_buf, 0, masks);
         }
-        let colors = bytemuck::cast_slice::<Instance, u8>(&self.emoji_instances);
+        let colors = bytemuck::cast_slice::<Instance, u8>(&self.target.emoji);
         if let Some(b) = grow_buffer(
             &self.device,
             &mut self.emoji_cap,
@@ -1428,7 +1437,7 @@ impl Renderer {
         rp.set_vertex_buffer(0, self.inst_buf.slice(..));
         // grid text → images → chrome and cursor. Two spans of the same buffer
         // because the image has its own pipeline (samples RGB).
-        let split = self.img_split.min(self.instances.len()) as u32;
+        let split = self.target.img_split().min(self.target.mask_len()) as u32;
         // `M-L`: the placements with `z < 0` go **under** the text, so their span
         // of the image buffer is drawn before the grid's first span
         let below = self.images.below().min(self.images.len());
@@ -1442,7 +1451,7 @@ impl Renderer {
         // colour emoji: same image pipeline, the texture is the RGBA atlas.
         // The grid's span comes here; the chrome's (the bell, `B8`) is drawn
         // after the chrome, at the end — the list is one buffer, cut in two
-        let emoji_split = self.emoji_split.min(self.emoji_instances.len()) as u32;
+        let emoji_split = self.target.emoji_split().min(self.target.emoji_len()) as u32;
         if emoji_split > 0 {
             rp.set_pipeline(&self.img_pipeline);
             rp.set_bind_group(1, self.glyphs.color_bind(), &[]);
@@ -1457,13 +1466,13 @@ impl Renderer {
                 .draw(rp, &self.img_pipeline, below..self.images.len());
             self.bind_mask(rp);
         }
-        let total = self.instances.len() as u32;
+        let total = self.target.mask_len() as u32;
         if total > split {
             rp.draw(0..6, split..total);
         }
         // the colour glyphs of the chrome (the tab's bell, `B8`): they belong
         // above it, so they come last
-        let emoji_all = self.emoji_instances.len() as u32;
+        let emoji_all = self.target.emoji_len() as u32;
         if emoji_all > emoji_split {
             rp.set_pipeline(&self.img_pipeline);
             rp.set_bind_group(1, self.glyphs.color_bind(), &[]);
