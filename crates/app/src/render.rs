@@ -18,7 +18,7 @@ use tortty_core::term::{sanitize_title, Progress};
 use tortty_core::{Color, Span, Term};
 use winit::window::Window;
 
-use crate::img::decode_pixels;
+use crate::img::compose;
 
 use crate::atlas::{bind_atlas, globals_buffer, globals_layout, Atlas};
 use crate::glyph::{self, Fonts};
@@ -2626,29 +2626,6 @@ fn ink_id(colour: tortty_core::color::Color) -> u32 {
     }
 }
 
-/// The picture to upload for an image: its current animation frame (`B2`),
-/// composed from what the client sent, as (width, height, RGBA8).
-///
-/// The core keeps every transmission as a recipe — rectangle, base frame, blend
-/// mode, background — because composing is pixel work and the PNG decoder lives
-/// here. Frame 1 is the image's own data; the rest start from the frame their
-/// `c=` names (or from their background colour) and have their rectangles
-/// painted over it.
-fn compose(img: &tortty_core::graphics::Image, background: [u8; 3]) -> Option<(u32, u32, Vec<u8>)> {
-    let (width, height) = (img.width, img.height);
-    if width == 0 || height == 0 {
-        return None;
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let mut canvas = vec![0u8; (width as usize) * (height as usize) * 4];
-    let mut seen = vec![false; img.frames.len().max(1)];
-    if paint(img, img.current(), &mut canvas, &mut seen, background) {
-        Some((width, height, canvas))
-    } else {
-        None
-    }
-}
-
 /// Why a picture did not become pixels, in the terms the owner can act on: the
 /// format is that term, and the id is not (see `refuse_image`). One text per
 /// class also means one box per class — the `(xN)` collapse counts the rest.
@@ -2660,96 +2637,6 @@ fn undecoded(format: tortty_core::graphics::Format) -> String {
         Format::Rgb | Format::Rgba => "raw data shorter than its size",
     };
     format!("the picture did not decode ({what})")
-}
-
-fn paint(
-    img: &tortty_core::graphics::Image,
-    k: u32,
-    canvas: &mut [u8],
-    seen: &mut [bool],
-    background: [u8; 3],
-) -> bool {
-    let index = usize::try_from(k.saturating_sub(1)).unwrap_or(0);
-    if index >= seen.len() || std::mem::replace(&mut seen[index], true) {
-        return false; // no such frame, or a `c=` chain that bites its own tail
-    }
-    let full = (img.width, img.height);
-    if index == 0 {
-        let Some((w, h, px)) = decode_pixels(img.format, &img.data, full.0, full.1, background)
-        else {
-            return false;
-        };
-        blit(canvas, full, (0, 0), true, (w, h), &px);
-        return true;
-    }
-    let frame = &img.frames[index];
-    let Some(first) = frame.steps.first() else {
-        return false;
-    };
-    if let Some(base) = first.base {
-        if !paint(img, base, canvas, seen, background) {
-            return false;
-        }
-    } else {
-        // a canvas nobody provides starts as one colour: black and transparent,
-        // or whatever `Y=` asked for
-        let rgba = first.background.to_be_bytes();
-        for px in canvas.as_chunks_mut::<4>().0 {
-            px.copy_from_slice(&rgba);
-        }
-    }
-    for step in &frame.steps {
-        let Some((w, h, px)) =
-            decode_pixels(step.format, &step.data, step.width, step.height, background)
-        else {
-            return false;
-        };
-        blit(canvas, full, step.at, step.replace, (w, h), &px);
-    }
-    true
-}
-
-/// Paints one rectangle into the canvas at `at`, clipped to the image. `replace`
-/// overwrites; otherwise it is source-over, in the same 8-bit space as the rest.
-fn blit(
-    canvas: &mut [u8],
-    image: (u32, u32),
-    at: (u32, u32),
-    replace: bool,
-    part: (u32, u32),
-    px: &[u8],
-) {
-    let (iw, ih) = (image.0 as usize, image.1 as usize);
-    let (pw, ph) = (part.0 as usize, part.1 as usize);
-    let (x0, y0) = (at.0 as usize, at.1 as usize);
-    for row in 0..ph {
-        let y = y0 + row;
-        if y >= ih {
-            break;
-        }
-        for col in 0..pw {
-            let x = x0 + col;
-            if x >= iw {
-                break;
-            }
-            let Some(src) = px.get((row * pw + col) * 4..(row * pw + col) * 4 + 4) else {
-                return;
-            };
-            let dst = (y * iw + x) * 4;
-            if replace || src[3] == 255 {
-                canvas[dst..dst + 4].copy_from_slice(src);
-                continue;
-            }
-            let sa = u32::from(src[3]);
-            for c in 0..3 {
-                let s = u32::from(src[c]);
-                let d = u32::from(canvas[dst + c]);
-                canvas[dst + c] = u8::try_from((s * sa + d * (255 - sa)) / 255).unwrap_or(255);
-            }
-            let da = u32::from(canvas[dst + 3]);
-            canvas[dst + 3] = u8::try_from(sa + da * (255 - sa) / 255).unwrap_or(255);
-        }
-    }
 }
 
 /// What the drawing of **one row** needs to know from the frame. It exists so as

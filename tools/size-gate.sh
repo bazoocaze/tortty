@@ -32,7 +32,7 @@ WARN=1750
 EXCEPTIONS='
 crates/app/src/app.rs:4215
 crates/core/src/term.rs:3974
-crates/app/src/render.rs:3063
+crates/app/src/render.rs:2950
 '
 
 # production lines of one file: everything before the first `#[cfg(test)]` that is
