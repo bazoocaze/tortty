@@ -35,9 +35,9 @@ fn corner_mask(side: u32) -> Vec<u8> {
             let mut inside = 0.0_f32;
             for sy in 0..4 {
                 for sx in 0..4 {
-                    #[allow(clippy::cast_precision_loss)]
+                    #[allow(clippy::cast_precision_loss)] // 8 px, far below 2^23
                     let x = px as f32 + (sx as f32 + 0.5) / 4.0;
-                    #[allow(clippy::cast_precision_loss)]
+                    #[allow(clippy::cast_precision_loss)] // 8 px, far below 2^23
                     let y = py as f32 + (sy as f32 + 0.5) / 4.0;
                     let inside_corner = if x <= radius && y <= radius {
                         let (dx, dy) = (x - radius, y - radius);
@@ -50,7 +50,7 @@ fn corner_mask(side: u32) -> Vec<u8> {
                     }
                 }
             }
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // alpha is 0..=255
             out.push((inside / 16.0 * 255.0).round() as u8);
         }
     }

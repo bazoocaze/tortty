@@ -477,12 +477,12 @@ impl<'a> ChromePainter<'a> {
         }
         let q = query.chars().count();
         let find_cells = (q + 10).min(room).max(1);
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss)] // rows, far below 2^23
         let y = rows.saturating_sub(1) as f32 * chh;
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss)] // columns, far below 2^23
         let (find_w, count_w) = (find_cells as f32 * cw, count_cells as f32 * cw);
         self.chip((0.0, y), (find_w, chh), grey);
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss)] // columns, far below 2^23
         let x = find_cells as f32 * cw;
         if count.is_some() {
             // a search that found nothing says so in red, not in grey
@@ -493,7 +493,7 @@ impl<'a> ChromePainter<'a> {
             };
             self.chip((x, y), (count_w, chh), edge);
         }
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss)] // columns, far below 2^23
         let cell = |n: usize| n as f32 * cw;
         self.chrome_text("[", cell(0), y, dim, 0.0);
         self.chrome_text("find: ", cell(1), y, dim, 0.0);
