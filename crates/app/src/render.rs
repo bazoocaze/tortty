@@ -780,8 +780,6 @@ impl Renderer {
         });
     }
 
-    /// Badge for a row in the top-right corner (history indicator).
-    /// Drawn last: it has to sit on top of whatever is there.
     /// Chrome text: **the only place** that draws text outside the grid
     /// (tab bar, sidebar card, history badge, toast).
     ///
@@ -855,11 +853,6 @@ impl Renderer {
         }
     }
 
-    /// Tab bar: ` 1 zsh │ 2 vim  ` in the strip above the grid.
-    ///
-    /// The active tab is inverted (background = text colour). A tab with a recent
-    /// BELL swaps the highlight colour — that is what makes "that terminal
-    /// beeped" visible without looking at it.
     /// Lays out and draws the chrome of this frame (`M-Q`): the bar and the cards
     /// draw from the scene, and `app.rs` hit-tests the same rects — the drawing
     /// formula and the click formula are one.
@@ -1081,10 +1074,6 @@ impl Renderer {
     /// so it works in a light theme too (it darkens instead of lightening) and
     /// needs no key. Two rects, not one: the opaque background goes first, or
     /// the text underneath would show through the veil.
-    ///
-    /// No rounded corner and no shadow for now: the pipeline paints everything
-    /// through one texture, so a corner would need a mask of its own baked into
-    /// the atlas (nine patch) — an idea kept for later, not a limit.
     fn toast(&mut self, t: &ToastText, m: crate::chrome::Metrics) {
         // how far the surface is pulled away from the grid's own colour
         const VEIL: f32 = 0.14;
@@ -1300,14 +1289,6 @@ impl Renderer {
         }
     }
 
-    /// The bottom row of the grid carries the search bar (`M-D`), the one
-    /// overlay that lives there.
-    fn bottom_row(&mut self, search: Option<&SearchView>, m: crate::chrome::Metrics) {
-        if let Some(sv) = search {
-            self.search_bar(sv, m);
-        }
-    }
-
     /// A chip: the search bar's surface — a hair of ink over the grid's
     /// background, so it is opaque (nothing behind shows through) and still reads
     /// as chrome, with a 1 px edge to keep the corner crisp.
@@ -1350,6 +1331,7 @@ impl Renderer {
         );
     }
 
+    /// Badge in the top-right corner of row 0: the `↑N` history indicator (`D8`).
     fn badge(&mut self, text: &str, cols: usize) {
         let cw = self.fonts.cw;
         let chh = self.fonts.ch;
@@ -1517,9 +1499,6 @@ impl Renderer {
         }
     }
 
-    /// Builds the frame instances. Public for the format sanity test.
-    #[allow(clippy::too_many_lines)] // one loop per category, in blend order
-    #[allow(clippy::many_single_char_names)] // x/y/cw/ch/k: cell geometry
     /// Builds the instances of the visible images and guarantees each texture.
     ///
     /// H12: placement lives in **grid** coordinates, so the row on screen is
@@ -1862,11 +1841,6 @@ impl Renderer {
         true
     }
 
-    /// Cursor (block, underline or beam) — on top of the text and the images.
-    ///
-    /// One cursor, two owners: whoever owns it (the program, or copy-mode
-    /// while the mode lasts) resolved the cell into `chrome::Cursor`, and this
-    /// only turns it into ink. Which owner it is does not reach here.
     /// Remembers a picture that cannot be drawn and says why once, in
     /// `img_refused`. The `(version, frame)` is what makes it once: the same
     /// bytes are not decoded again on the next frame.
@@ -1893,6 +1867,11 @@ impl Renderer {
         std::mem::take(&mut self.img_refused)
     }
 
+    /// Cursor (block, underline or beam) — on top of the text and the images.
+    ///
+    /// One cursor, two owners: whoever owns it (the program, or copy-mode
+    /// while the mode lasts) resolved the cell into `chrome::Cursor`, and this
+    /// only turns it into ink. Which owner it is does not reach here.
     fn build_cursor(&mut self, frame: &Frame<'_>) {
         let Some(cursor) = frame.cursor else { return };
         if !frame.blink.cursor {
@@ -1953,8 +1932,11 @@ impl Renderer {
         );
     }
 
+    /// Builds the instances of one frame into `instances` and `emoji_instances`,
+    /// in blend order: grid rows, images, chrome, scrollbar, cursor, search bar,
+    /// badge, toast, menu. Called by `render`.
     #[allow(clippy::too_many_lines)] // the frame walks grid then chrome in paint order; one flag more does not split it
-    pub fn build(&mut self, f: &Frame<'_>) {
+    fn build(&mut self, f: &Frame<'_>) {
         let Frame {
             tab,
             term,
@@ -2072,7 +2054,9 @@ impl Renderer {
         self.build_cursor(f);
 
         // 3b) the grid's bottom row, shared by two overlays (`M-D`, `B47`)
-        self.bottom_row(search, metrics);
+        if let Some(sv) = search {
+            self.search_bar(sv, metrics);
+        }
 
         // 4) history indicator (D8): "↑N" — without it, scrolling back is
         // indistinguishable from the app having stopped writing
@@ -2149,7 +2133,6 @@ impl Renderer {
         })
     }
 
-    /// Builds the instances of one row without touching the frame list.
     /// Rebuilds what the damage asked for. A full-screen scroll shifts the
     /// finished rows: only the ones coming in (top or bottom) need a new glyph.
     fn rebuild_rows(
@@ -2449,12 +2432,6 @@ impl Renderer {
         FrameOutcome::Skipped
     }
 
-    /// Paints one frame, in blend order: grid → images → chrome and cursor → the
-    /// colour glyphs of the chrome (`B8`).
-    ///
-    /// The mask and the colour glyphs travel in two buffers with two pipelines,
-    /// and the cut in each list is what keeps the order (grid emoji under the
-    /// images, the chrome's bell over the chrome).
     /// One image span of `img_buf`: one draw call per image, since each has its
     /// own texture.
     fn img_draw(&self, rp: &mut wgpu::RenderPass<'_>, span: std::ops::Range<usize>) {
@@ -2474,6 +2451,12 @@ impl Renderer {
         rp.set_vertex_buffer(0, self.inst_buf.slice(..));
     }
 
+    /// Paints one frame, in blend order: grid → images → chrome and cursor → the
+    /// colour glyphs of the chrome (`B8`).
+    ///
+    /// The mask and the colour glyphs travel in two buffers with two pipelines,
+    /// and the cut in each list is what keeps the order (grid emoji under the
+    /// images, the chrome's bell over the chrome).
     fn paint(&self, rp: &mut wgpu::RenderPass<'_>) {
         rp.set_pipeline(&self.pipeline);
         rp.set_bind_group(0, &self.globals_bind, &[]);
@@ -2769,10 +2752,6 @@ fn blit(
     }
 }
 
-/// What to do after a frame (wgpu 30's `get_current_texture` returns an enum
-/// instead of a `Result`).
-/// Blink state in this frame (G12).
-///
 /// What the drawing of **one row** needs to know from the frame. It exists so as
 /// not to drag five parameters through `build` → `rebuild_rows` → `line`.
 #[derive(Clone, Copy)]
@@ -3028,6 +3007,8 @@ pub struct WsCard {
     pub hover: bool,
 }
 
+/// What to do after a frame (wgpu 30's `get_current_texture` returns an enum
+/// instead of a `Result`).
 pub enum FrameOutcome {
     Drawn,
     Skipped,
