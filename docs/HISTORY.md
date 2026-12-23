@@ -3,6 +3,17 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-22 — mouse reporting per button, motion and pointer loss (`B103`)
+
+- `B103`: `?1003` motion sent `35` even with a button held; `motion_button` now
+  reports the child's held button (`LEFT` -> `32`) and `35` only with none.
+  `Chrome` keeps each press's owner by button code (`Child`/`Ours`): releases
+  pair per button, chrome/menu presses never leak `m`, and turning the mode off
+  before release drops the hold. Focus loss and `CursorLeft` send one release
+  per child-held button and clear local drags. Wheel dedup is per axis and per
+  surface (`scroll_pair`, `child_wheel_pair`, `bar_wheel`/`card_wheel`).
+  Pointer handling moved to `app/pointer.rs`; `app.rs` ceiling lowered to 3549.
+
 ## 2026-12-19 — the copy-mode search rides its tab and its generation
 
 - The mode's own search now carries the tab and the `abs_gen` it was

@@ -133,6 +133,16 @@ fn hover_draws(was: crate::chrome::Hit, now: crate::chrome::Hit) -> bool {
     was != now && (on_button(now) || on_button(was))
 }
 
+/// Who owns a mouse press: reported to the child, or consumed by the app/chrome.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PressOwner {
+    /// Press and release are reported to the child.
+    Child,
+    /// The press was consumed by the app/chrome; its release does not go to the
+    /// child.
+    Ours,
+}
+
 pub(crate) struct Chrome {
     /// Notice on screen (config error, notification). One at a time: it goes away
     /// alone, with a click, or gives its turn to the next one.
@@ -157,6 +167,12 @@ pub(crate) struct Chrome {
     /// Dragging the divider between the sidebar and the grid (`B101`): the
     /// sidebar takes the pointer's cell width while this is on.
     divider_drag: bool,
+    /// Button that owns each chrome drag (`mouse` protocol code), so releasing
+    /// one button does not cancel a drag another button still holds.
+    bar_button: Option<u8>,
+    card_button: Option<u8>,
+    scroll_button: Option<u8>,
+    divider_button: Option<u8>,
     /// `B101`: the width the pointer asks for, in cells, not yet applied. The
     /// motion event only marks it; the frame applies it once, with the latest
     /// mark — one reflow per frame, not one per motion event queued.
@@ -182,18 +198,17 @@ pub(crate) struct Chrome {
     /// Updated on every move, and the *change* is what asks for the frame —
     /// motion itself never redraws.
     hover: crate::chrome::Hit,
-    /// Button currently held, to report release/motion with it.
-    held: Option<u8>,
-    /// The press was consumed by chrome drawn over the grid — the toast or the
-    /// status chip (`B47`) — so the release that ends that same gesture is not
-    /// reported to the child. Without it a child holding the mouse (`?1000`)
-    /// receives a release it never saw a press for, which lands in its input as
-    /// a stray `CSI < … m`.
-    press_ours: bool,
+    /// Buttons pressed and their owners, in press order. The key is the
+    /// protocol code (`mouse::LEFT`..`mouse::FORWARD`), not a bitmask: back and
+    /// forward are 128/129 and do not fit an 8-bit mask.
+    holds: Vec<(u8, PressOwner)>,
     /// Last wheel turn handled on the bar (instant and direction). X11 sends
     /// **two** events per notch (press and release), and without this one notch
     /// switches tab and the second undoes it.
     bar_wheel: Option<(Instant, i8)>,
+    /// Same dedup for the card list, independent of the bar: a wheel turn on
+    /// the sidebar and one on the bar are two notches, not twins.
+    card_wheel: Option<(Instant, i8)>,
     /// Travel still owed to the bar, in detents: the fraction of a notch a
     /// touchpad sent that has not become a tab change yet (2026-11-07).
     bar_frac: f32,
@@ -212,6 +227,10 @@ impl Chrome {
             card_press: None,
             scroll_drag: false,
             divider_drag: false,
+            bar_button: None,
+            card_button: None,
+            scroll_button: None,
+            divider_button: None,
             divider_want: None,
             side_cols: crate::chrome::SIDE_DEFAULT,
             card_click: None,
@@ -219,9 +238,9 @@ impl Chrome {
             card_walk: None,
             card_walk_dir: 1,
             hover: crate::chrome::Hit::Grid,
-            held: None,
-            press_ours: false,
+            holds: Vec::new(),
             bar_wheel: None,
+            card_wheel: None,
             bar_frac: 0.0,
             card_frac: 0.0,
         }
@@ -419,10 +438,6 @@ impl Chrome {
         self.hover
     }
 
-    pub(crate) fn held(&self) -> Option<u8> {
-        self.held
-    }
-
     pub(crate) fn divider_lit(&self) -> bool {
         self.divider_drag || self.hover == crate::chrome::Hit::Divider
     }
@@ -450,9 +465,7 @@ impl Chrome {
     }
 
     pub(crate) fn pointer_left(&mut self) -> bool {
-        let frame = self.set_hover(crate::chrome::Hit::Grid);
-        self.release_drags();
-        frame
+        self.set_hover(crate::chrome::Hit::Grid)
     }
 
     pub(crate) fn release_drags(&mut self) -> bool {
@@ -461,6 +474,34 @@ impl Chrome {
         changed |= self.card_walk.take().is_some();
         changed |= std::mem::take(&mut self.scroll_drag);
         changed |= std::mem::take(&mut self.divider_drag);
+        self.bar_button = None;
+        self.card_button = None;
+        self.scroll_button = None;
+        self.divider_button = None;
+        changed
+    }
+
+    /// Releases only the chrome drags owned by `button`: another button's drag
+    /// is not its business.
+    pub(crate) fn release_drags_for(&mut self, button: u8) -> bool {
+        let mut changed = false;
+        if self.bar_button == Some(button) {
+            changed |= self.bar_press.take().is_some();
+            self.bar_button = None;
+        }
+        if self.card_button == Some(button) {
+            changed |= self.card_press.take().is_some();
+            changed |= self.card_walk.take().is_some();
+            self.card_button = None;
+        }
+        if self.scroll_button == Some(button) {
+            changed |= std::mem::take(&mut self.scroll_drag);
+            self.scroll_button = None;
+        }
+        if self.divider_button == Some(button) {
+            changed |= std::mem::take(&mut self.divider_drag);
+            self.divider_button = None;
+        }
         changed
     }
 
@@ -468,11 +509,19 @@ impl Chrome {
     /// press on the same card inside 400 ms opens the rename (`I8`). One copy,
     /// used by both mouse paths — the card is chrome and does not go silent
     /// because the child asked for the mouse (`?1000/1002/1003`).
-    pub(crate) fn press_card(&mut self, i: usize, at: (f64, f64), now: Instant) -> bool {
+    pub(crate) fn press_card(
+        &mut self,
+        i: usize,
+        at: (f64, f64),
+        now: Instant,
+        button: u8,
+    ) -> bool {
         self.bar_press = None;
+        self.bar_button = None;
         // the drag starts from here (`B49`); it only moves after 3 px, so the
         // double click that renames is never a drag by accident
         self.card_press = Some((i, at));
+        self.card_button = Some(button);
         self.card_walk = None;
         let double = self.card_click.is_some_and(|(j, when)| {
             j == i && now.saturating_duration_since(when).as_millis() < 400
@@ -488,14 +537,17 @@ impl Chrome {
 
     /// A press on the tab bar: switches tab (it does not select text) and keeps
     /// the press for the reorder drag (`I10`). Same rule as `press_card`.
-    pub(crate) fn press_tab(&mut self, i: usize, x: f64) {
+    pub(crate) fn press_tab(&mut self, i: usize, x: f64, button: u8) {
         self.card_press = None;
+        self.card_button = None;
         self.card_walk = None;
         self.bar_press = Some((i, x));
+        self.bar_button = Some(button);
     }
 
-    pub(crate) fn start_divider_drag(&mut self) {
+    pub(crate) fn start_divider_drag(&mut self, button: u8) {
         self.divider_drag = true;
+        self.divider_button = Some(button);
     }
 
     /// A non-left press on the divider does not start the resize, and only
@@ -503,30 +555,69 @@ impl Chrome {
     /// business.
     pub(crate) fn clear_divider_drag(&mut self) {
         self.divider_drag = false;
+        self.divider_button = None;
     }
 
-    pub(crate) fn start_scroll_drag(&mut self) {
+    /// Cancels the divider drag only when `button` is the one holding it.
+    pub(crate) fn clear_divider_drag_for(&mut self, button: u8) {
+        if self.divider_button == Some(button) {
+            self.clear_divider_drag();
+        }
+    }
+
+    pub(crate) fn start_scroll_drag(&mut self, button: u8) {
         self.scroll_drag = true;
+        self.scroll_button = Some(button);
     }
 
     pub(crate) fn clear_bar_press(&mut self) {
         self.bar_press = None;
+        self.bar_button = None;
     }
 
-    pub(crate) fn set_held(&mut self, b: Option<u8>) {
-        self.held = b;
+    /// Records a press's owner; a repeated press of the same button replaces
+    /// its owner and keeps the order of the others.
+    pub(crate) fn record_press(&mut self, button: u8, owner: PressOwner) {
+        if let Some(slot) = self.holds.iter_mut().find(|(b, _)| *b == button) {
+            slot.1 = owner;
+        } else {
+            self.holds.push((button, owner));
+        }
     }
 
-    pub(crate) fn take_held(&mut self, fallback: u8) -> u8 {
-        self.held.take().unwrap_or(fallback)
+    /// Removes the press of `button` and returns its owner, if any.
+    pub(crate) fn release_press(&mut self, button: u8) -> Option<PressOwner> {
+        let i = self.holds.iter().position(|(b, _)| *b == button)?;
+        Some(self.holds.remove(i).1)
     }
 
-    pub(crate) fn take_press_ours(&mut self) -> bool {
-        std::mem::take(&mut self.press_ours)
+    /// First button held by the child, in press order: the one motion reports.
+    pub(crate) fn held_child(&self) -> Option<u8> {
+        self.holds
+            .iter()
+            .find(|(_, owner)| *owner == PressOwner::Child)
+            .map(|(b, _)| *b)
     }
 
-    pub(crate) fn set_press_ours(&mut self, ours: bool) {
-        self.press_ours = ours;
+    /// Whether the child holds any button; an `Ours` press does not block the
+    /// local escapes.
+    pub(crate) fn has_held_child(&self) -> bool {
+        self.holds
+            .iter()
+            .any(|(_, owner)| *owner == PressOwner::Child)
+    }
+
+    /// Drains the child-held buttons in press order for a focus/pointer loss
+    /// release; clears the whole registry, `Ours` included.
+    pub(crate) fn drain_holds(&mut self) -> Vec<u8> {
+        let lost: Vec<u8> = self
+            .holds
+            .iter()
+            .filter(|(_, owner)| *owner == PressOwner::Child)
+            .map(|(b, _)| *b)
+            .collect();
+        self.holds.clear();
+        lost
     }
 
     /// Reorder drag on the bar (I10): moved one tab width with the button held
@@ -718,7 +809,7 @@ impl Chrome {
     }
 
     pub(crate) fn card_notches(&mut self, lines: f32) -> i32 {
-        crate::mouse::wheel_notches(&mut self.card_frac, &mut self.bar_wheel, lines)
+        crate::mouse::wheel_notches(&mut self.card_frac, &mut self.card_wheel, lines)
     }
 
     pub(crate) fn bar_notches(&mut self, lines: f32) -> i32 {
@@ -940,6 +1031,7 @@ mod tests {
         c.hover = crate::chrome::Hit::Tab(1);
         assert!(c.pointer_left(), "leaving a button asks for the frame");
         assert_eq!(c.hover(), crate::chrome::Hit::Grid, "nothing hovered");
+        assert!(c.release_drags(), "the pointer loss ends every drag");
         assert!(c.bar_press.is_none());
         assert!(c.card_press.is_none());
         assert!(c.card_walk.is_none());
@@ -969,12 +1061,22 @@ mod tests {
         let mut c = Chrome::new();
         let t0 = Instant::now();
         assert!(
-            !c.press_card(1, (10.0, 20.0), t0),
+            !c.press_card(1, (10.0, 20.0), t0, crate::mouse::LEFT),
             "the first press selects"
         );
-        assert!(c.press_card(1, (11.0, 21.0), t0 + Duration::from_millis(100)));
+        assert!(c.press_card(
+            1,
+            (11.0, 21.0),
+            t0 + Duration::from_millis(100),
+            crate::mouse::LEFT
+        ));
         assert!(
-            !c.press_card(1, (12.0, 22.0), t0 + Duration::from_millis(600)),
+            !c.press_card(
+                1,
+                (12.0, 22.0),
+                t0 + Duration::from_millis(600),
+                crate::mouse::LEFT
+            ),
             "past 400 ms it selects again"
         );
     }
@@ -1000,7 +1102,7 @@ mod tests {
     fn the_card_drag_waits_for_more_than_3_pixels() {
         let mut c = Chrome::new();
         let now = Instant::now();
-        assert!(!c.press_card(0, (20.0, 20.0), now));
+        assert!(!c.press_card(0, (20.0, 20.0), now, crate::mouse::LEFT));
         let l = layout(3, 0);
         assert!(
             c.card_drag(23.0, 23.0, &l, 3, now).is_none(),
@@ -1052,5 +1154,95 @@ mod tests {
         assert_eq!(c.card_off(), 2);
         c.clamp_cards(0, 3);
         assert_eq!(c.card_off(), 0, "no tabs leaves no offset");
+    }
+
+    #[test]
+    fn a_press_owner_belongs_to_one_button_and_survives_the_other_release() {
+        use PressOwner::{Child, Ours};
+        let mut c = Chrome::new();
+        c.record_press(crate::mouse::LEFT, Child);
+        c.record_press(crate::mouse::RIGHT, Child);
+        assert_eq!(c.release_press(crate::mouse::LEFT), Some(Child));
+        assert_eq!(c.held_child(), Some(crate::mouse::RIGHT));
+        assert!(c.has_held_child());
+        c.record_press(crate::mouse::LEFT, Ours);
+        assert_eq!(c.held_child(), Some(crate::mouse::RIGHT));
+        assert_eq!(c.release_press(crate::mouse::RIGHT), Some(Child));
+        assert!(!c.has_held_child(), "only the Ours press remains");
+        assert_eq!(c.release_press(crate::mouse::LEFT), Some(Ours));
+        assert_eq!(c.release_press(crate::mouse::LEFT), None);
+    }
+
+    #[test]
+    fn an_ours_press_does_not_erase_a_child_button() {
+        use PressOwner::{Child, Ours};
+        let mut c = Chrome::new();
+        c.record_press(crate::mouse::LEFT, Child);
+        c.record_press(crate::mouse::RIGHT, Ours);
+        assert_eq!(c.held_child(), Some(crate::mouse::LEFT));
+        assert_eq!(c.release_press(crate::mouse::RIGHT), Some(Ours));
+        assert_eq!(c.held_child(), Some(crate::mouse::LEFT));
+    }
+
+    #[test]
+    fn a_repeat_press_replaces_the_owner_and_keeps_the_order() {
+        use PressOwner::{Child, Ours};
+        let mut c = Chrome::new();
+        c.record_press(crate::mouse::LEFT, Child);
+        c.record_press(crate::mouse::RIGHT, Child);
+        c.record_press(crate::mouse::LEFT, Ours);
+        assert_eq!(c.held_child(), Some(crate::mouse::RIGHT));
+        assert_eq!(c.release_press(crate::mouse::LEFT), Some(Ours));
+        assert_eq!(c.release_press(crate::mouse::RIGHT), Some(Child));
+    }
+
+    #[test]
+    fn drain_holds_returns_only_child_buttons_in_press_order_and_clears_all() {
+        use PressOwner::{Child, Ours};
+        let mut c = Chrome::new();
+        c.record_press(crate::mouse::RIGHT, Ours);
+        c.record_press(crate::mouse::MIDDLE, Child);
+        c.record_press(crate::mouse::LEFT, Child);
+        assert_eq!(
+            c.drain_holds(),
+            vec![crate::mouse::MIDDLE, crate::mouse::LEFT]
+        );
+        assert_eq!(c.held_child(), None);
+        assert!(!c.has_held_child());
+        assert_eq!(c.release_press(crate::mouse::RIGHT), None, "Ours cleared");
+    }
+
+    #[test]
+    fn releasing_one_button_keeps_a_drag_owned_by_another() {
+        use crate::mouse::{LEFT, RIGHT};
+        let mut c = Chrome::new();
+        let now = Instant::now();
+        c.press_card(0, (20.0, 20.0), now, LEFT);
+        // a Right press on a toast starts no drag and must not end Left's card
+        assert!(!c.release_drags_for(RIGHT));
+        assert!(c.card_press.is_some(), "Left still holds the card");
+        c.start_scroll_drag(RIGHT);
+        assert!(c.release_drags_for(RIGHT));
+        assert!(!c.scroll_drag);
+        assert!(c.card_press.is_some(), "Left's card drag survived");
+        assert!(c.release_drags_for(LEFT));
+        assert!(c.card_press.is_none());
+        c.start_divider_drag(LEFT);
+        c.clear_divider_drag_for(RIGHT);
+        assert!(c.divider_dragging(), "Right does not cancel Left's divider");
+        assert!(!c.release_drags_for(RIGHT));
+        c.clear_divider_drag_for(LEFT);
+        assert!(!c.divider_dragging());
+    }
+
+    #[test]
+    fn wheel_notches_are_independent_between_cards_and_bar() {
+        let mut c = Chrome::new();
+        // sidebar and bar in the same instant: two detents, two notches
+        assert_eq!(c.card_notches(1.0), 1);
+        assert_eq!(c.bar_notches(1.0), 1);
+        // the X11 twin on the same surface is still dropped
+        assert_eq!(c.card_notches(1.0), 0);
+        assert_eq!(c.bar_notches(1.0), 0);
     }
 }

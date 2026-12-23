@@ -30,7 +30,7 @@ WARN=1750
 
 # path:ceiling — ceiling = the production lines of the file today; +1 breaks
 EXCEPTIONS='
-crates/app/src/app.rs:4119
+crates/app/src/app.rs:3549
 crates/core/src/term.rs:3974
 '
 

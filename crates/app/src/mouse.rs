@@ -149,6 +149,18 @@ pub fn encode(ev: Ev, proto: Proto) -> Vec<u8> {
     out
 }
 
+/// Button to report for a motion event, or `None` when the motion is not sent.
+///
+/// `?1002` reports motion only while a button is held; `?1003` reports it with
+/// any button held too, and with none as `RELEASE | MOD_MOTION` (`35`).
+pub fn motion_button(mode: u8, child_held: Option<u8>) -> Option<u8> {
+    match (mode, child_held) {
+        (2 | 3, Some(b)) => Some(b),
+        (3, None) => Some(RELEASE),
+        _ => None,
+    }
+}
+
 /// Lines of scroll one wheel event is worth, before the whole-line rounding
 /// the caller accumulates (`B86`): the detent is whole and pays the D4's 3
 /// lines (its press/release twin, ~1 ms later and same direction, is dropped);
@@ -567,5 +579,40 @@ mod tests {
         assert_eq!(wheel_notches(&mut frac, &mut pair, 0.4), 0);
         assert_eq!(wheel_notches(&mut frac, &mut pair, 0.4), 0);
         assert_eq!(wheel_notches(&mut frac, &mut pair, 0.4), 1);
+    }
+
+    #[test]
+    fn motion_reports_the_held_button_and_1003_reports_no_button_as_35() {
+        // ?1002/?1003 with a button held report it with MOD_MOTION
+        assert_eq!(motion_button(2, Some(LEFT)), Some(LEFT));
+        assert_eq!(motion_button(3, Some(LEFT)), Some(LEFT));
+        // ?1002 without a button sends nothing; ?1003 sends 3 (RELEASE)
+        assert_eq!(motion_button(2, None), None);
+        assert_eq!(motion_button(3, None), Some(RELEASE));
+        // ?1000 and off never report motion
+        assert_eq!(motion_button(1, Some(LEFT)), None);
+        assert_eq!(motion_button(0, Some(LEFT)), None);
+        assert_eq!(motion_button(0, None), None);
+        // B103: the encoded byte is 32 with LEFT, 35 without a button
+        let mut drag = ev(LEFT, 4, 2);
+        drag.motion = true;
+        assert_eq!(encode(drag, sgr()), b"\x1b[<32;5;3M");
+        let mut hover = ev(RELEASE, 7, 1);
+        hover.motion = true;
+        assert_eq!(encode(hover, sgr()), b"\x1b[<35;8;2M");
+    }
+
+    #[test]
+    fn wheel_notches_are_deduplicated_per_pair_not_across_axes() {
+        let mut frac = 0.0;
+        let mut vertical = None;
+        let mut horizontal = None;
+        // vertical and horizontal detents in the same instant are two events:
+        // their state is separate, so neither drops the other
+        assert_eq!(wheel_notches(&mut frac, &mut vertical, 1.0), 1);
+        assert_eq!(wheel_notches(&mut frac, &mut horizontal, -1.0), -1);
+        // twins on the same axis and pair still collapse
+        assert_eq!(wheel_notches(&mut frac, &mut vertical, 1.0), 0);
+        assert_eq!(wheel_notches(&mut frac, &mut horizontal, -1.0), 0);
     }
 }

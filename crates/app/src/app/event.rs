@@ -217,7 +217,7 @@ impl ApplicationHandler<UserEvent> for App {
                 // nothing is hovered with the pointer gone, and a drag whose
                 // release lands outside would run on under a still pointer
                 let frame = self.chrome.pointer_left();
-                self.update_divider_cursor();
+                self.drop_pointer_state();
                 if frame {
                     self.ask_frame();
                 }
@@ -240,7 +240,7 @@ impl ApplicationHandler<UserEvent> for App {
                     // the button may come up outside the window, or never: a
                     // drag left running would keep resizing and scrolling
                     // under a still pointer
-                    self.release_chrome_drags();
+                    self.drop_pointer_state();
                 }
                 // the window came back with a tab on screen: the mark that was
                 // waiting for the user starts its 800 ms now, not when the
