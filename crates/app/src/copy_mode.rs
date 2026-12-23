@@ -1,12 +1,13 @@
 //! The copy-mode (`B76`): the state of the modal keyboard selection — the
 //! cursor, the anchor, the whole-line shape and the search `n`/`N` walk.
 
-use tortty_core::search::{Hit, Search};
+use tortty_core::search::Hit;
 use tortty_core::{Anchor, Span, Term};
 use winit::keyboard::NamedKey;
 
 use crate::app::KeyIn;
-use crate::search_session::{LastSearch, SearchSession};
+use crate::search_mode::{LastSearch, SearchMode};
+use crate::session::Tab;
 
 /// `B76`: the copy-mode state — a cursor over the grid and the scrollback that
 /// the child never sees, an optional anchor (space sets, space again releases)
@@ -25,11 +26,6 @@ pub(crate) struct CopyMode {
     anchor: Option<Anchor>,
     /// `v` toggles: whole lines (a full-width block) instead of the flow.
     lines: bool,
-    /// The last search, for `n`/`N`: the bar's `Search` walks matches on
-    /// absolute lines, which is the coordinate the cursor speaks. The tab and
-    /// the `abs_gen` it was confirmed at ride with it, so a stale one is
-    /// dropped instead of walked.
-    search: Option<LastSearch>,
 }
 
 /// What a key in the mode asks the App for. The component never redraws, never
@@ -69,7 +65,6 @@ impl CopyMode {
             },
             anchor: None,
             lines: false,
-            search: None,
         }
     }
 
@@ -85,19 +80,17 @@ impl CopyMode {
         }
     }
 
-    /// Turns the mode on resetting its four fields: the cursor at the view top
-    /// left, no anchor, flow shape and the search the bar handed over. It does
-    /// not clear `Tab::sel`, ask for a frame or show a toast: that is the App's
-    /// wrapper.
-    pub(crate) fn enter(&mut self, term: &Term, view_off: usize, search: Option<LastSearch>) {
+    /// Turns the mode on resetting its fields: the cursor at the view top
+    /// left, no anchor and the flow shape. It does not clear `Tab::sel`, ask
+    /// for a frame or show a toast: that is the App's wrapper.
+    pub(crate) fn enter(&mut self, term: &Term, view_off: usize) {
         self.active = true;
         self.cursor = term.anchor_at(view_off, 0, 0);
         self.anchor = None;
         self.lines = false;
-        self.search = search;
     }
 
-    /// Turns the mode off and returns whether it was on; the four fields keep
+    /// Turns the mode off and returns whether it was on; the fields keep
     /// their value until the next `enter` resets them.
     pub(crate) fn exit(&mut self) -> bool {
         let was = self.active;
@@ -116,17 +109,11 @@ impl CopyMode {
         self.selection(&cur, cols)
     }
 
-    /// The tail of the bar's `Enter`: the confirmed search becomes the mode's
-    /// own and the cursor joins the hit.
-    pub(crate) fn landed(&mut self, tab: u64, gen: u64, search: Search, hit: Option<Hit>) {
+    /// The tail of the bar's `Enter`: the cursor joins the hit; the confirmed
+    /// search already lives in the tab (`SearchMode::key`).
+    pub(crate) fn landed(&mut self, gen: u64, hit: Option<Hit>) {
         if !self.active {
             return;
-        }
-        // A query with no match replaces the mode's old search: `n` must not
-        // walk hits of a query that was confirmed and then abandoned. An empty
-        // query was never confirmed, so the mode keeps its own.
-        if !search.query.is_empty() {
-            self.search = Some(LastSearch::of(tab, gen, search));
         }
         if let Some(hit) = hit {
             self.cursor = Anchor {
@@ -141,73 +128,66 @@ impl CopyMode {
     /// key and reports what the App has to apply (`view_off`, `yank`, `exit`,
     /// `show`, `open_search`).
     #[allow(clippy::too_many_lines)] // one arm per key, on purpose
-    pub(crate) fn key(
-        &mut self,
-        k: &KeyIn<'_>,
-        term: &Term,
-        view_off: usize,
-        tab: u64,
-        session: &mut SearchSession,
-    ) -> KeyOut {
+    pub(crate) fn key(&mut self, k: &KeyIn<'_>, tab: &mut Tab) -> KeyOut {
         if !self.active {
             return KeyOut::default();
         }
-        let mut off = view_off;
+        let mut off = tab.view_off;
         let mut out = KeyOut::default();
-        let cols = term.cols as i64;
-        let rows = term.rows as i64;
+        let cols = tab.term.cols as i64;
+        let rows = tab.term.rows as i64;
         match k.named {
             Some(NamedKey::ArrowLeft) => {
-                if let Some(o) = self.move_by(0, -1, term, off) {
+                if let Some(o) = self.move_by(0, -1, &tab.term, off) {
                     off = o;
                     out.view_off = Some(off);
                 }
                 out.show = true;
             },
             Some(NamedKey::ArrowRight) => {
-                if let Some(o) = self.move_by(0, 1, term, off) {
+                if let Some(o) = self.move_by(0, 1, &tab.term, off) {
                     off = o;
                     out.view_off = Some(off);
                 }
                 out.show = true;
             },
             Some(NamedKey::ArrowUp) => {
-                if let Some(o) = self.move_by(-1, 0, term, off) {
+                if let Some(o) = self.move_by(-1, 0, &tab.term, off) {
                     off = o;
                     out.view_off = Some(off);
                 }
                 out.show = true;
             },
             Some(NamedKey::ArrowDown) => {
-                if let Some(o) = self.move_by(1, 0, term, off) {
+                if let Some(o) = self.move_by(1, 0, &tab.term, off) {
                     off = o;
                     out.view_off = Some(off);
                 }
                 out.show = true;
             },
             Some(NamedKey::Home) => {
-                if let Some(o) = self.move_by(0, -cols, term, off) {
+                if let Some(o) = self.move_by(0, -cols, &tab.term, off) {
                     off = o;
                     out.view_off = Some(off);
                 }
                 out.show = true;
             },
             Some(NamedKey::End) => {
-                if let Some(o) = self.move_by(0, cols, term, off) {
+                if let Some(o) = self.move_by(0, cols, &tab.term, off) {
                     off = o;
                     out.view_off = Some(off);
                 }
                 out.show = true;
             },
             Some(NamedKey::PageUp) => {
-                if let Some(o) = self.move_by(-(rows - 1), 0, term, off) {
+                if let Some(o) = self.move_by(-(rows - 1), 0, &tab.term, off) {
                     off = o;
                     out.view_off = Some(off);
                 }
                 out.show = true;
             },
             Some(NamedKey::PageDown) => {
-                if let Some(o) = self.move_by(rows - 1, 0, term, off) {
+                if let Some(o) = self.move_by(rows - 1, 0, &tab.term, off) {
                     off = o;
                     out.view_off = Some(off);
                 }
@@ -218,7 +198,7 @@ impl CopyMode {
                 out.exit = true;
             },
             Some(NamedKey::Space) => {
-                self.toggle_anchor(term.abs_gen);
+                self.toggle_anchor(tab.term.abs_gen);
                 out.show = true;
             },
             _ => {
@@ -228,28 +208,28 @@ impl CopyMode {
                 for c in text.chars() {
                     match c {
                         'h' => {
-                            if let Some(o) = self.move_by(0, -1, term, off) {
+                            if let Some(o) = self.move_by(0, -1, &tab.term, off) {
                                 off = o;
                                 out.view_off = Some(off);
                             }
                             out.show = true;
                         },
                         'l' => {
-                            if let Some(o) = self.move_by(0, 1, term, off) {
+                            if let Some(o) = self.move_by(0, 1, &tab.term, off) {
                                 off = o;
                                 out.view_off = Some(off);
                             }
                             out.show = true;
                         },
                         'k' => {
-                            if let Some(o) = self.move_by(-1, 0, term, off) {
+                            if let Some(o) = self.move_by(-1, 0, &tab.term, off) {
                                 off = o;
                                 out.view_off = Some(off);
                             }
                             out.show = true;
                         },
                         'j' => {
-                            if let Some(o) = self.move_by(1, 0, term, off) {
+                            if let Some(o) = self.move_by(1, 0, &tab.term, off) {
                                 off = o;
                                 out.view_off = Some(off);
                             }
@@ -260,7 +240,7 @@ impl CopyMode {
                             out.show = true;
                         },
                         'y' => {
-                            out.yank = self.yank(term);
+                            out.yank = self.yank(&tab.term);
                             self.exit();
                             out.exit = true;
                             return out;
@@ -275,7 +255,7 @@ impl CopyMode {
                             return out;
                         },
                         'n' => {
-                            let w = self.search(session, tab, term, false);
+                            let w = self.search(tab, false);
                             if w.walked {
                                 if let Some(o) = w.view_off {
                                     off = o;
@@ -285,7 +265,7 @@ impl CopyMode {
                             }
                         },
                         'N' => {
-                            let w = self.search(session, tab, term, true);
+                            let w = self.search(tab, true);
                             if w.walked {
                                 if let Some(o) = w.view_off {
                                     off = o;
@@ -354,29 +334,33 @@ impl CopyMode {
         term.span_text(&span)
     }
 
-    /// `n`/`N`: the next/previous match of the mode's search becomes the cursor
-    /// (and the view, like the bar's `Enter`). The session picks which search
-    /// and only lands on a live hit.
-    fn search(
-        &mut self,
-        session: &mut SearchSession,
-        tab: u64,
-        term: &Term,
-        back: bool,
-    ) -> WalkOut {
-        if !self.active {
-            return WalkOut {
-                walked: false,
-                view_off: None,
-            };
-        }
-        let Some((stamped, hit)) = session.walk(self.search.as_ref(), tab, term, back) else {
-            return WalkOut {
-                walked: false,
-                view_off: None,
-            };
+    /// `n`/`N`: the next/previous match of the tab's last search becomes the
+    /// cursor (and the view, like the bar's `Enter`). A stale generation
+    /// discards the stored search; only a live hit moves the cursor.
+    fn search(&mut self, tab: &mut Tab, back: bool) -> WalkOut {
+        let none = WalkOut {
+            walked: false,
+            view_off: None,
         };
-        self.search = Some(stamped);
+        if !self.active {
+            return none;
+        }
+        let Tab {
+            term, last_search, ..
+        } = tab;
+        let Some(last) = last_search.as_ref() else {
+            return none;
+        };
+        if last.gen != term.abs_gen {
+            *last_search = None;
+            return none;
+        }
+        let mut s = last.search.clone();
+        let hit = SearchMode::step_to_alive(&mut s, back, term.abs_gen, term);
+        *last_search = Some(LastSearch {
+            gen: term.abs_gen,
+            search: s,
+        });
         let mut view_off = None;
         if let Some(h) = hit {
             self.cursor = Anchor {
@@ -446,7 +430,8 @@ impl CopyMode {
 mod tests {
     use super::CopyMode;
     use crate::app::KeyIn;
-    use crate::search_session::{LastSearch, SearchSession};
+    use crate::search_mode::LastSearch;
+    use crate::session::Tab;
     use tortty_core::search::{Hit, Search};
     use tortty_core::{Anchor, Term};
     use winit::keyboard::{ModifiersState, NamedKey};
@@ -489,7 +474,6 @@ mod tests {
             cursor: at(2, 5),
             anchor: None,
             lines: false,
-            search: None,
         };
         assert!(m.selection(&at(2, 5), 20).is_none());
         m.anchor = Some(at(2, 1));
@@ -504,7 +488,6 @@ mod tests {
             cursor: at(3, 5),
             anchor: None,
             lines: false,
-            search: None,
         };
         let s = m.span(&at(3, 5), 20).unwrap();
         assert_eq!((s.a.line, s.a.col, s.b.line, s.b.col), (3, 5, 3, 5));
@@ -517,7 +500,6 @@ mod tests {
             cursor: at(1, 0),
             anchor: Some(at(4, 9)),
             lines: false,
-            search: None,
         };
         let s = m.span(&at(1, 0), 20).unwrap();
         assert_eq!((s.a.line, s.a.col), (1, 0));
@@ -532,7 +514,6 @@ mod tests {
             cursor: at(4, 7),
             anchor: Some(at(1, 3)),
             lines: true,
-            search: None,
         };
         let s = m.span(&at(4, 7), 20).unwrap();
         assert!(s.is_block());
@@ -546,7 +527,6 @@ mod tests {
             cursor: at(2, 5),
             anchor: None,
             lines: true,
-            search: None,
         };
         let s = m.span(&at(2, 5), 20).unwrap();
         assert_eq!((s.a.col, s.b.col), (0, 19));
@@ -563,24 +543,21 @@ mod tests {
         assert_eq!(m.cursor(), None);
         assert!(!m.exit());
 
-        m.enter(&t, 1, None);
+        m.enter(&t, 1);
         assert!(m.active());
         assert_eq!(m.cursor(), Some(&t.anchor_at(1, 0, 0)));
         assert_eq!(m.anchor, None);
         assert!(!m.lines);
-        assert_eq!(m.search, None);
         assert!(m.exit());
         assert!(!m.exit());
         assert_eq!(m.cursor(), None);
 
-        m.enter(&t, 1, None);
+        m.enter(&t, 1);
         m.anchor = Some(at(1, 2));
         m.lines = true;
-        let stamped = LastSearch::of(7, t.abs_gen, Search::new("alpha"));
-        m.enter(&t, 0, Some(stamped.clone()));
+        m.enter(&t, 0);
         assert_eq!(m.anchor, None);
         assert!(!m.lines);
-        assert_eq!(m.search, Some(stamped));
         assert_eq!(m.cursor(), Some(&t.anchor_at(0, 0, 0)));
     }
 
@@ -590,7 +567,7 @@ mod tests {
         t.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight\r\n");
         assert!(!t.scrollback.is_empty());
         let mut m = CopyMode::new();
-        m.enter(&t, 0, None);
+        m.enter(&t, 0);
         let off = m.move_by(-100, -100, &t, 0).expect("active mode moves");
         assert_eq!(m.cursor().unwrap().line, t.abs_first());
         assert_eq!(m.cursor().unwrap().col, 0);
@@ -611,59 +588,72 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_search_walks_through_the_session_and_reports_the_view_off() {
-        let mut t = Term::new(20, 3);
-        t.feed(b"alpha one\r\nbeta\r\nalpha two\r\n");
+    fn the_mode_search_walks_the_tab_and_reports_the_view_off() {
+        let mut tab = Tab::new(20, 3);
+        tab.term.feed(b"alpha one\r\nbeta\r\nalpha two\r\n");
         let mut expected = Search::new("alpha");
-        expected.run(&t);
+        expected.run(&tab.term);
         assert_eq!(expected.hits.len(), 2);
         let first = expected.current().expect("first hit");
+        let gen = tab.term.abs_gen;
+        tab.last_search = Some(LastSearch {
+            gen,
+            search: expected.clone(),
+        });
         let mut m = CopyMode::new();
-        m.enter(&t, 0, Some(LastSearch::of(7, t.abs_gen, expected.clone())));
-        let mut session = SearchSession::new();
+        m.enter(&tab.term, 0);
 
-        let out = m.key(&plain("n"), &t, 0, 7, &mut session);
+        let out = m.key(&plain("n"), &mut tab);
         expected.step(false);
         let hit = expected.current().expect("next hit");
         assert_ne!(hit.line, first.line);
         assert!(out.show);
-        let want_off = (t.scrolled as i64 - hit.line).clamp(0, t.scrollback.len() as i64) as usize;
+        let want_off = (tab.term.scrolled as i64 - hit.line)
+            .clamp(0, tab.term.scrollback.len() as i64) as usize;
         assert_eq!(out.view_off, Some(want_off));
         assert!(!out.exit);
         assert_eq!(
-            m.search,
-            Some(LastSearch::of(7, t.abs_gen, expected.clone()))
+            tab.last_search,
+            Some(LastSearch {
+                gen,
+                search: expected.clone()
+            })
         );
         assert_eq!(
             m.cursor,
             Anchor {
                 line: hit.line,
                 col: hit.col,
-                gen: t.abs_gen,
+                gen,
             }
         );
         assert!(m.active());
 
-        let out = m.key(&plain("N"), &t, 0, 7, &mut session);
+        let out = m.key(&plain("N"), &mut tab);
         expected.step(true);
         let back = expected.current().expect("previous hit");
         assert_eq!(back.line, first.line);
         assert!(out.show);
-        let want_off = (t.scrolled as i64 - back.line).clamp(0, t.scrollback.len() as i64) as usize;
+        let want_off = (tab.term.scrolled as i64 - back.line)
+            .clamp(0, tab.term.scrollback.len() as i64) as usize;
         assert_eq!(out.view_off, Some(want_off));
         assert_eq!(
-            m.search,
-            Some(LastSearch::of(7, t.abs_gen, expected.clone()))
+            tab.last_search,
+            Some(LastSearch {
+                gen,
+                search: expected.clone()
+            })
         );
         assert_eq!(m.cursor.line, back.line);
 
         // no search to walk: `n` asks for nothing and changes nothing
+        let mut fresh_tab = Tab::new(20, 3);
+        fresh_tab.term.feed(b"alpha one\r\nbeta\r\nalpha two\r\n");
         let mut fresh = CopyMode::new();
-        fresh.enter(&t, 0, None);
+        fresh.enter(&fresh_tab.term, 0);
         let before_cursor = fresh.cursor;
         let before_anchor = fresh.anchor;
-        let mut empty = SearchSession::new();
-        let out = fresh.key(&plain("n"), &t, 0, 7, &mut empty);
+        let out = fresh.key(&plain("n"), &mut fresh_tab);
         assert!(!out.show);
         assert_eq!(out.view_off, None);
         assert!(!out.exit);
@@ -672,70 +662,98 @@ mod tests {
         assert_eq!(fresh.cursor, before_cursor);
         assert_eq!(fresh.anchor, before_anchor);
         assert!(fresh.active());
+        assert_eq!(fresh_tab.last_search, None);
+    }
+
+    #[test]
+    fn the_walk_uses_its_own_tab_and_discards_another_generation() {
+        let mut one = Tab::new(20, 3);
+        one.term.feed(b"alpha one\r\nbeta\r\nalpha two\r\n");
+        let mut alpha = Search::new("alpha");
+        alpha.run(&one.term);
+        let gen = one.term.abs_gen;
+        one.last_search = Some(LastSearch { gen, search: alpha });
+        let mut two = Tab::new(20, 3);
+        two.term.feed(b"warn one\r\n");
+        let mut warn = Search::new("warn");
+        warn.run(&two.term);
+        let two_gen = two.term.abs_gen;
+        two.last_search = Some(LastSearch {
+            gen: two_gen,
+            search: warn.clone(),
+        });
+
+        let mut m = CopyMode::new();
+        m.enter(&one.term, 0);
+        let out = m.key(&plain("n"), &mut one);
+        assert!(out.show, "the tab's own search is walked");
+        assert_eq!(
+            one.last_search.as_ref().map(|l| l.search.query.as_str()),
+            Some("alpha")
+        );
+        assert_eq!(
+            two.last_search,
+            Some(LastSearch {
+                gen: two_gen,
+                search: warn
+            }),
+            "another tab's search is untouched"
+        );
+
+        // a new generation discards the stored search instead of walking it
+        one.last_search.as_mut().unwrap().gen = gen + 1;
+        let out = m.key(&plain("n"), &mut one);
+        assert!(!out.show);
+        assert_eq!(one.last_search, None);
     }
 
     #[test]
     fn y_copies_the_span_and_leaves_the_mode() {
-        let mut t = Term::new(20, 3);
-        t.feed(b"hello\r\n");
+        let mut tab = Tab::new(20, 3);
+        tab.term.feed(b"hello\r\n");
         let mut m = CopyMode::new();
-        let mut session = SearchSession::new();
-        m.enter(&t, 0, None);
-        let out = m.key(
-            &named(NamedKey::Space, ModifiersState::empty()),
-            &t,
-            0,
-            7,
-            &mut session,
-        );
+        m.enter(&tab.term, 0);
+        let out = m.key(&named(NamedKey::Space, ModifiersState::empty()), &mut tab);
         assert!(out.show);
         assert!(m.anchor.is_some());
-        m.key(&plain("l"), &t, 0, 7, &mut session);
-        m.key(&plain("l"), &t, 0, 7, &mut session);
-        let out = m.key(&plain("y"), &t, 0, 7, &mut session);
+        m.key(&plain("l"), &mut tab);
+        m.key(&plain("l"), &mut tab);
+        let out = m.key(&plain("y"), &mut tab);
         assert_eq!(out.yank, Some("hel".to_string()));
         assert!(out.exit);
         assert!(!m.active());
 
         // without an anchor `y` copies the cursor's own cell
-        m.enter(&t, 0, None);
-        let out = m.key(&plain("y"), &t, 0, 7, &mut session);
+        m.enter(&tab.term, 0);
+        let out = m.key(&plain("y"), &mut tab);
         assert_eq!(out.yank, Some("h".to_string()));
         assert!(out.exit);
         assert!(!m.active());
 
-        m.enter(&t, 0, None);
-        let out = m.key(&plain("q"), &t, 0, 7, &mut session);
+        m.enter(&tab.term, 0);
+        let out = m.key(&plain("q"), &mut tab);
         assert_eq!(out.yank, None);
         assert!(out.exit);
         assert!(!m.active());
 
-        m.enter(&t, 0, None);
-        let out = m.key(
-            &named(NamedKey::Escape, ModifiersState::empty()),
-            &t,
-            0,
-            7,
-            &mut session,
-        );
+        m.enter(&tab.term, 0);
+        let out = m.key(&named(NamedKey::Escape, ModifiersState::empty()), &mut tab);
         assert_eq!(out.yank, None);
         assert!(out.exit);
         assert!(!m.active());
     }
 
     #[test]
-    fn landed_takes_the_search_and_the_hit_only_when_active() {
+    fn landed_puts_the_cursor_on_the_hit_only_when_active() {
         let t = Term::new(20, 3);
-        let old = LastSearch::of(7, t.abs_gen, Search::new("old"));
         let hit = Hit {
             line: 5,
             col: 2,
             len: 3,
         };
         let mut m = CopyMode::new();
-        m.enter(&t, 0, Some(old.clone()));
-        m.landed(7, t.abs_gen, Search::new(""), Some(hit));
-        assert_eq!(m.search, Some(old.clone()));
+        m.enter(&t, 0);
+        m.landed(t.abs_gen, Some(hit));
         assert_eq!(
             m.cursor,
             Anchor {
@@ -744,40 +762,27 @@ mod tests {
                 gen: t.abs_gen,
             }
         );
-
-        m.landed(7, t.abs_gen, Search::new("alpha"), None);
-        assert_eq!(
-            m.search,
-            Some(LastSearch::of(7, t.abs_gen, Search::new("alpha")))
-        );
-        assert_eq!(
-            m.cursor,
-            Anchor {
-                line: hit.line,
-                col: hit.col,
-                gen: t.abs_gen,
-            }
-        );
+        let before = m.cursor;
+        m.landed(t.abs_gen, None);
+        assert_eq!(m.cursor, before, "no hit leaves the cursor where it was");
 
         let mut inactive = CopyMode::new();
-        inactive.enter(&t, 0, Some(old.clone()));
+        inactive.enter(&t, 0);
         inactive.cursor = at(2, 4);
         inactive.exit();
-        let (cursor, search) = (inactive.cursor, inactive.search.clone());
-        inactive.landed(7, t.abs_gen, Search::new("alpha"), Some(hit));
+        let cursor = inactive.cursor;
+        inactive.landed(t.abs_gen, Some(hit));
         assert!(!inactive.active());
         assert_eq!(inactive.cursor, cursor);
-        assert_eq!(inactive.search, search);
     }
 
     #[test]
     fn a_key_without_text_or_an_unknown_named_key_is_eaten_without_changing_the_mode() {
-        let t = Term::new(20, 3);
+        let mut tab = Tab::new(20, 3);
         let mut m = CopyMode::new();
-        m.enter(&t, 0, None);
+        m.enter(&tab.term, 0);
         m.anchor = Some(at(0, 3));
         let (cursor, anchor) = (m.cursor, m.anchor);
-        let mut session = SearchSession::new();
         let empty = KeyIn {
             named: None,
             character: None,
@@ -792,7 +797,7 @@ mod tests {
             named(NamedKey::Tab, ModifiersState::empty()),
             named(NamedKey::F5, ModifiersState::empty()),
         ] {
-            let out = m.key(&k, &t, 0, 7, &mut session);
+            let out = m.key(&k, &mut tab);
             assert!(!out.show);
             assert_eq!(out.view_off, None);
             assert!(!out.exit);
@@ -804,17 +809,11 @@ mod tests {
         }
 
         // a named key with a modifier still matches: the mode ignores `mods`
-        let out = m.key(
-            &named(NamedKey::Space, ModifiersState::SHIFT),
-            &t,
-            0,
-            7,
-            &mut session,
-        );
+        let out = m.key(&named(NamedKey::Space, ModifiersState::SHIFT), &mut tab);
         assert!(out.show);
         assert_eq!(m.anchor, None);
 
-        let out = m.key(&plain("/"), &t, 0, 7, &mut session);
+        let out = m.key(&plain("/"), &mut tab);
         assert!(out.open_search);
         assert!(!out.exit);
         assert!(!out.show);
@@ -825,7 +824,7 @@ mod tests {
     fn the_draw_keeps_the_current_generation_and_draws_nothing_before_the_anchor() {
         let t = Term::new(20, 3);
         let mut m = CopyMode::new();
-        m.enter(&t, 0, None);
+        m.enter(&t, 0);
         assert!(m.draw(20, 42).is_none());
         m.cursor = at(2, 5);
         m.anchor = Some(at(1, 3));

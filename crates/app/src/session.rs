@@ -13,6 +13,7 @@ use crate::log;
 use crate::platform;
 use crate::prof;
 use crate::pty::Pty;
+use crate::search_mode::LastSearch;
 
 /// What a tab's `pump` asks the app to do: window urgency and audible beeps
 /// (a toast is the caller's decision — a parked tab keeps its news to itself).
@@ -200,6 +201,9 @@ pub(crate) struct Tab {
     return_to: Option<u64>,
     /// Lines scrolled into the history (0 = following the output).
     pub(crate) view_off: usize,
+    /// The last search confirmed with `Enter` in this tab; valid while the
+    /// `Term`'s `abs_gen` matches (`LastSearch`).
+    pub(crate) last_search: Option<LastSearch>,
     /// Text selection, in absolute anchors.
     pub(crate) sel: Option<Span>,
     /// The selection being dragged is a **block** (`B5`): decided by Alt at the
@@ -252,6 +256,7 @@ impl Tab {
             rx: None,
             return_to: None,
             view_off: 0,
+            last_search: None,
             sel: None,
             sel_block: false,
             press: None,
@@ -591,6 +596,8 @@ pub(crate) struct RenameKeyOut {
     pub(crate) consumed: bool,
     /// The text/state changed and the App must call `redraw()`.
     pub(crate) redraw: bool,
+    /// `Enter`/`Esc` closed the field: the App pops `Edit`.
+    pub(crate) closed: bool,
 }
 
 pub(crate) enum CloseOut {
@@ -778,6 +785,7 @@ impl Session {
             return Some(self.drop_empty_workspace());
         }
         let slot = if i < self.ws_idx { i } else { i - 1 };
+        self.rename_after_remove(i);
         let mut w = self.parked.remove(slot);
         for t in &mut w.tabs {
             if let Some(p) = t.pty.as_mut() {
@@ -794,6 +802,8 @@ impl Session {
     /// **next** in the logical order, or the previous when it was the last (or
     /// closes the app, if none is left) — I20, `B62`.
     pub(crate) fn drop_empty_workspace(&mut self) -> WorkspaceOut {
+        let at = self.ws_idx;
+        self.rename_after_remove(at);
         if self.parked.is_empty() {
             // last workspace: the app closes on the next tick (`about_to_wait`
             // exits as soon as `exiting` is set). Drawing here would index
@@ -857,7 +867,26 @@ impl Session {
         self.parked = all;
         self.ws_idx = front;
         self.put_workspace(front_ws);
+        if let Some(r) = self.rename.as_mut() {
+            r.ws = moved_front(r.ws, from, to);
+        }
         true
+    }
+
+    /// The workspace at logical index `at` is gone: the rename of that one is
+    /// cancelled, and the ones after it shift down with the list.
+    fn rename_after_remove(&mut self, at: usize) {
+        let mut cancel = false;
+        if let Some(r) = self.rename.as_mut() {
+            if r.ws == at {
+                cancel = true;
+            } else if r.ws > at {
+                r.ws -= 1;
+            }
+        }
+        if cancel {
+            self.rename = None;
+        }
     }
 }
 
@@ -996,6 +1025,11 @@ impl Session {
         true
     }
 
+    /// Is a workspace name being edited right now?
+    pub(crate) fn renaming(&self) -> bool {
+        self.rename.is_some()
+    }
+
     /// Applies (or discards) the name being edited. `keep=false` is Esc.
     pub(crate) fn finish_rename(&mut self, keep: bool) -> bool {
         let Some(Rename { ws: i, text, .. }) = self.rename.take() else {
@@ -1020,17 +1054,26 @@ impl Session {
     }
 
     /// Keyboard during the rename: typing edits, Enter confirms, Esc cancels.
+    /// A modified key is consumed without entering the field.
     pub(crate) fn rename_key(&mut self, k: &KeyIn<'_>) -> RenameKeyOut {
+        let mut out = RenameKeyOut {
+            consumed: true,
+            redraw: false,
+            closed: false,
+        };
         if self.rename.is_none() {
-            return RenameKeyOut {
-                consumed: false,
-                redraw: false,
-            };
+            out.consumed = false;
+            return out;
         }
-        let mut redraw = false;
         match k.named {
-            Some(winit::keyboard::NamedKey::Enter) => redraw = self.finish_rename(true),
-            Some(winit::keyboard::NamedKey::Escape) => redraw = self.finish_rename(false),
+            Some(winit::keyboard::NamedKey::Enter) => {
+                out.redraw = self.finish_rename(true);
+                out.closed = true;
+            },
+            Some(winit::keyboard::NamedKey::Escape) => {
+                out.redraw = self.finish_rename(false);
+                out.closed = true;
+            },
             Some(winit::keyboard::NamedKey::Backspace) => {
                 if let Some(r) = self.rename.as_mut() {
                     if r.replace {
@@ -1040,43 +1083,56 @@ impl Session {
                         r.text.pop();
                     }
                 }
-                redraw = true;
+                out.redraw = true;
             },
             None => {
+                if k.mods.control_key() || k.mods.alt_key() || k.mods.super_key() {
+                    return out;
+                }
                 let Some(s) = k.character else {
-                    return RenameKeyOut {
-                        consumed: true,
-                        redraw: false,
-                    };
+                    return out;
                 };
                 // a key that only produces something invisible (or control)
                 // does not enter the field: the name being edited is drawn on the
                 // card as it is
                 let clean = tortty_core::term::sanitize_title(s);
                 if clean.is_empty() {
-                    return RenameKeyOut {
-                        consumed: true,
-                        redraw: false,
-                    };
+                    return out;
                 }
-                if let Some(r) = self.rename.as_mut() {
-                    if r.replace {
-                        r.text.clear();
-                        r.replace = false;
-                    }
-                    // only what fits on the card; the rest would be invisible
-                    if r.text.chars().count() + clean.chars().count() <= 40 {
-                        r.text.push_str(&clean);
-                    }
-                }
-                redraw = true;
+                out.redraw = self.rename_insert(&clean);
             },
             _ => {},
         }
-        RenameKeyOut {
-            consumed: true,
-            redraw,
+        out
+    }
+
+    /// Pastes into the name being edited: same sanitize and 40-char limit as
+    /// `rename_key`, replacing the whole name on the first edit (`replace`).
+    pub(crate) fn rename_paste(&mut self, text: &str) -> bool {
+        if self.rename.is_none() {
+            return false;
         }
+        let clean = tortty_core::term::sanitize_title(text);
+        if clean.is_empty() {
+            return false;
+        }
+        self.rename_insert(&clean)
+    }
+
+    fn rename_insert(&mut self, clean: &str) -> bool {
+        let Some(r) = self.rename.as_mut() else {
+            return false;
+        };
+        // only what fits on the card; the rest would be invisible
+        let base = if r.replace { 0 } else { r.text.chars().count() };
+        if base + clean.chars().count() <= 40 {
+            if r.replace {
+                r.text.clear();
+                r.replace = false;
+            }
+            r.text.push_str(clean);
+        }
+        true
     }
 
     pub(crate) fn rename_text(&self, i: usize) -> Option<&str> {
@@ -1999,6 +2055,96 @@ mod tests {
         assert_eq!(s.parked[1].name, "");
         assert!(!s.start_rename(3));
         assert!(!s.finish_rename(true));
+    }
+
+    #[test]
+    fn a_modified_key_is_consumed_without_entering_the_rename_field() {
+        use winit::keyboard::ModifiersState;
+        let mut s = Session::new(Tab::new(10, 4));
+        s.ws_name = "front".into();
+        assert!(s.start_rename(0));
+        let mut ctrl_c = crate::app::KeyIn {
+            named: None,
+            character: Some("c"),
+            text: Some("c"),
+            digit: None,
+            keycap: None,
+            physical: None,
+            mods: ModifiersState::CONTROL,
+        };
+        let out = s.rename_key(&ctrl_c);
+        assert!(out.consumed && !out.redraw && !out.closed);
+        assert_eq!(s.rename_text(0), Some("front"));
+        ctrl_c.mods = ModifiersState::SUPER;
+        assert!(s.rename_key(&ctrl_c).consumed);
+        assert_eq!(s.rename_text(0), Some("front"));
+    }
+
+    #[test]
+    fn a_paste_enters_sanitized_and_obeys_the_card_limit() {
+        use winit::keyboard::NamedKey;
+        let mut s = Session::new(Tab::new(10, 4));
+        s.ws_name = "front".into();
+        assert!(s.start_rename(0));
+        // a first paste that does not fit is refused whole, keeping the name
+        assert!(s.rename_paste(&"x".repeat(50)));
+        assert_eq!(s.rename_text(0), Some("front"));
+        assert!(!s.rename_paste("\u{7}"));
+        assert!(s.rename_paste("\u{7}ab\u{7}"));
+        assert_eq!(s.rename_text(0), Some("ab"));
+        // a paste that does not fit is refused whole, like one typed char
+        assert!(s.rename_paste(&"x".repeat(50)));
+        assert_eq!(s.rename_text(0), Some("ab"));
+        assert!(s.rename_paste(&"x".repeat(38)));
+        assert_eq!(s.rename_text(0).map(|t| t.chars().count()), Some(40));
+        assert!(s.rename_paste("y"));
+        assert_eq!(s.rename_text(0).map(|t| t.chars().count()), Some(40));
+        let out = s.rename_key(&crate::app::KeyIn {
+            named: Some(NamedKey::Enter),
+            character: None,
+            text: None,
+            digit: None,
+            keycap: None,
+            physical: None,
+            mods: winit::keyboard::ModifiersState::empty(),
+        });
+        assert!(out.consumed && out.redraw && out.closed);
+        assert_eq!(s.ws_name.chars().count(), 40);
+    }
+
+    #[test]
+    fn the_rename_follows_its_workspace_and_cancels_with_it() {
+        let mut s = Session::new(Tab::new(10, 4));
+        s.ws_name = "front".into();
+        s.parked = vec![workspace("a"), workspace("b")];
+        s.ws_idx = 1;
+        // logical order: a, front, b; renaming b
+        assert!(s.start_rename(2));
+        assert_eq!(s.rename_text(2), Some("b"));
+        // switching workspace keeps the logical indices and the rename
+        s.select_workspace(0);
+        assert_eq!(s.rename_text(2), Some("b"));
+        // moving b to the first slot carries the rename with it
+        assert!(s.move_workspace(2, 0));
+        assert_eq!(s.rename_text(0), Some("b"));
+        assert_eq!(s.rename_text(1), None);
+        // closing the renamed workspace cancels the rename
+        assert!(s.close_workspace(0).is_some());
+        assert!(s.rename.is_none());
+        assert_eq!(s.rename_text(0), None);
+
+        // closing a workspace before the renamed one shifts its index down
+        let mut s = Session::new(Tab::new(10, 4));
+        s.ws_name = "front".into();
+        s.parked = vec![workspace("a"), workspace("b")];
+        s.ws_idx = 2;
+        assert!(s.start_rename(2));
+        assert_eq!(s.rename_text(2), Some("front"));
+        assert!(s.close_workspace(0).is_some());
+        assert_eq!(s.rename_text(1), Some("front"));
+        assert_eq!(s.rename_text(2), None);
+        assert!(s.finish_rename(true));
+        assert_eq!(s.ws_name, "front");
     }
 
     #[test]

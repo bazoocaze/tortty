@@ -26,7 +26,7 @@ use crate::log;
 use crate::platform;
 use crate::prof;
 use crate::pty::Pty;
-use crate::search_session::SearchSession;
+use crate::search_mode::SearchMode;
 use crate::session::{
     drop_legacy_default, restore_order, ws_above, ws_below, CloseOut, DrainOut, Mark, Session, Tab,
     WorkspaceOut,
@@ -34,6 +34,9 @@ use crate::session::{
 use crate::{render::Renderer, view::Severity};
 
 mod event;
+mod mode;
+
+use self::mode::{Mode, Modes};
 
 /// Digit of the **physical** key (0..=9), ignoring layout and Shift.
 ///
@@ -254,9 +257,11 @@ pub struct App {
     /// child (the kitty protocol reports releases, and an eaten shortcut must
     /// not become `CSI ...:3u`).
     consumed: Option<winit::keyboard::PhysicalKey>,
-    /// The scrollback search (`M-D`): the bar while it is open and the last
-    /// search confirmed with `Enter`.
-    search_session: SearchSession,
+    /// The scrollback search (`M-D`): the bar while it is open.
+    search_mode: SearchMode,
+    /// The stack of persistent keyboard owners: `Terminal`, `Copy`, `Search`,
+    /// `Edit` (top). The App is the only one that pushes and pops it.
+    modes: Modes,
     /// The copy-mode component (`B76`): the cursor, the anchor, the whole-line
     /// shape, the search `n`/`N` walk and whether the mode is on.
     copy_mode: CopyMode,
@@ -342,7 +347,8 @@ impl App {
             .quit_after
             .map(|seg| std::time::Instant::now() + std::time::Duration::from_secs(seg));
         App {
-            search_session: SearchSession::new(),
+            search_mode: SearchMode::new(),
+            modes: Modes::new(),
             copy_mode: CopyMode::new(),
             opts,
             focused: true,
@@ -1269,37 +1275,42 @@ impl App {
     }
 
     /// Shortcuts that eat the key before the encoder. `true` = the child sees
-    /// neither the press nor the release.
+    /// neither the press nor the release. Order: linked chord (closes the
+    /// menu and runs the action), open menu (`Esc`, `Enter`/`Space`, arrows
+    /// consume; any other closes it and continues), top mode layer (consumes
+    /// every key), Terminal (reset view, then the encoder).
     fn press_local_keys(&mut self, k: &KeyIn<'_>) -> bool {
         self.blink_reset();
-        // renaming on the card: the keyboard belongs to the name, not to the
-        // terminal (I8)
-        if self.rename_key(k) {
-            return true;
-        }
-        // the search bar owns the keyboard while it is open (`M-D`)
-        if self.search_key(k) {
-            return true;
-        }
-        // the context menu takes Escape, the arrows, Enter and Space, and any
-        // other key closes it (`M-V`) — a menu that swallows the keyboard is a
-        // dialog, and this is not one
-        if self.chrome.menu().is_some() && self.menu_key(k) {
-            return true;
-        }
-        // The shortcut table (`M-H`): one lookup, no `match` on the key here. A
-        // chord nobody bound reaches the encoder (and the child).
+        // The shortcut table (`M-H`): chords are global and come before every
+        // mode and the menu. A chord nobody bound falls through.
         if let Some(chord) = k.chord() {
             if let Some(action) = self.opts.cfg.bindings.get(chord) {
+                if self.chrome.menu().is_some() {
+                    self.close_menu();
+                }
                 self.run_action(action);
                 return true;
             }
         }
-        // `B76`: in copy-mode what is left of the keyboard belongs to the mode
-        // — the chords are gone, and even a key the mode ignores must not
-        // reach the child (the mode is modal, that is its point)
-        if self.copy_mode.active() {
-            return self.copy_mode_key(k);
+        // the context menu takes Escape, the arrows, Enter and Space, and any
+        // other key closes it and goes on its way (`M-V`)
+        if self.chrome.menu().is_some() && self.menu_key(k) {
+            return true;
+        }
+        match self.modes.current() {
+            Mode::Terminal => {},
+            Mode::Edit => {
+                self.rename_key(k);
+                return true;
+            },
+            Mode::Search => {
+                self.search_key(k);
+                return true;
+            },
+            Mode::Copy => {
+                self.copy_mode_key(k);
+                return true;
+            },
         }
         // a real key returns to live; a bare modifier does not (otherwise the
         // Shift of Shift+PgUp already reset the view before scrolling)
@@ -2045,19 +2056,24 @@ impl App {
         }
     }
 
-    /// Ctrl+Shift+V: pastes from the CLIPBOARD.
+    /// Ctrl+Shift+V: pastes from the CLIPBOARD; over `Edit` it inserts into
+    /// the name being edited instead of writing to the child.
     fn paste(&mut self) {
-        match self.clip.text() {
-            Some(txt) => {
-                self.blink_reset();
-                self.session.active_tab_mut().view_off = 0;
-                self.write_paste(&txt);
-            },
-            // an empty clipboard is not an error; a missing one is, and it is
-            // the case where the chord looks like it worked
-            None if !self.clip.available() => self.toast("Paste", CLIP_GONE, Severity::Warn),
-            None => {},
+        let Some(txt) = self.clip.text() else {
+            if !self.clip.available() {
+                self.toast("Paste", CLIP_GONE, Severity::Warn);
+            }
+            return;
+        };
+        if self.modes.current() == Mode::Edit {
+            if self.session.rename_paste(&txt) {
+                self.redraw();
+            }
+            return;
         }
+        self.blink_reset();
+        self.session.active_tab_mut().view_off = 0;
+        self.write_paste(&txt);
     }
 
     /// A remote clipboard write (`OSC 52`, `M-R`): the core decoded and
@@ -2529,7 +2545,7 @@ impl App {
         } else {
             None
         };
-        let search = self.search_session.search_view(
+        let search = self.search_mode.view(
             &self.session.active_tab().term,
             self.session.active_tab().view_off,
         );
@@ -2769,9 +2785,10 @@ impl App {
                     "tabs_progress": self.session.tabs().iter()
                         .map(|t| t.term.progress.map(|p| serde_json::json!([p.state, p.pct])))
                         .collect::<Vec<_>>(),
-                    "search": self.search_session.search().map(|s| {
+                    "search": self.search_mode.bar().map(|s| {
                         serde_json::json!([s.query, s.at, s.hits.len()])
                     }),
+                    "mode": self.modes.current().name(),
                     // the open context menu (`B64`): which rows, which card or
                     // tab it acts on, and where the box landed in window px —
                     // a probe can check the anchor without reading pixels
@@ -3453,69 +3470,6 @@ impl App {
         self.redraw();
     }
 
-    /// Starts renaming workspace `i` on the card (I8).
-    fn start_rename(&mut self, i: usize) {
-        if self.session.start_rename(i) {
-            self.redraw();
-        }
-    }
-
-    /// Keyboard during the rename: typing edits, Enter confirms, Esc cancels.
-    /// Returns `true` when the key was consumed (the child does not see it).
-    fn rename_key(&mut self, k: &KeyIn<'_>) -> bool {
-        let out = self.session.rename_key(k);
-        if out.redraw {
-            self.redraw();
-        }
-        out.consumed
-    }
-
-    fn open_search(&mut self) {
-        let t = &self.session.active_tab();
-        if let Some(off) = self.search_session.open_search(&t.term) {
-            self.session.active_tab_mut().view_off = off;
-        }
-        self.redraw();
-    }
-
-    fn close_search(&mut self) {
-        self.search_session.close_search();
-        self.redraw();
-    }
-
-    fn search_key(&mut self, k: &KeyIn<'_>) -> bool {
-        let out = {
-            let t = &self.session.active_tab();
-            self.search_session
-                .search_key(k, &t.term, t.id, self.copy_mode.active())
-        };
-        if let Some(off) = out.view_off {
-            self.session.active_tab_mut().view_off = off;
-        }
-        if let Some((s, hit)) = out.confirmed {
-            self.search_landed(s, hit);
-        }
-        if out.redraw {
-            self.redraw();
-        }
-        out.consumed
-    }
-
-    /// The tail of `Enter`: inside copy-mode the confirmed search becomes the
-    /// mode's own and the cursor joins the hit.
-    fn search_landed(
-        &mut self,
-        s: tortty_core::search::Search,
-        hit: Option<tortty_core::search::Hit>,
-    ) {
-        let t = &self.session.active_tab();
-        let (tab, gen) = (t.id, t.term.abs_gen);
-        self.copy_mode.landed(tab, gen, s, hit);
-        if hit.is_some() {
-            self.copy_show();
-        }
-    }
-
     fn select_workspace(&mut self, i: usize) {
         if !self.session.can_select_workspace(i) {
             return;
@@ -3544,6 +3498,7 @@ impl App {
     /// After touching workspaces: the bar may appear/disappear (its height
     /// depends on the number of tabs *of this* workspace), so the grid is redone.
     fn after_ws_change(&mut self) {
+        self.sync_edit_layer();
         if let Some(w) = self.window.as_ref() {
             let s = w.inner_size();
             self.apply_size(s.width, s.height);
@@ -3687,29 +3642,6 @@ impl App {
 
     // ------------------------------------------------------------ copy-mode
 
-    /// `B76`: the chord toggles — a second press leaves, like `q` does.
-    fn enter_copy_mode(&mut self) {
-        if self.copy_mode.active() {
-            self.copy_exit();
-            return;
-        }
-        let t = &self.session.active_tab();
-        let search = self.search_session.take_for_mode(t.id, t.term.abs_gen);
-        self.copy_mode.enter(&t.term, t.view_off, search);
-        // the mouse selection and the mode's do not mix: the mode owns `sel`
-        self.session.active_tab_mut().sel = None;
-        self.copy_show();
-        // the mode takes the keyboard away from the child, and the toast is how
-        // the owner knows the keys are no longer going where they were
-        self.toast("Copy mode", "", Severity::Info);
-    }
-
-    fn copy_exit(&mut self) {
-        if self.copy_mode.exit() {
-            self.copy_left();
-        }
-    }
-
     /// The mode left: the selection it was drawing goes with it and the frame
     /// is asked for.
     fn copy_left(&mut self) {
@@ -3731,34 +3663,6 @@ impl App {
             self.session.active_tab_mut().sel = sel;
         }
         self.ask_frame();
-    }
-
-    /// The mode owns the keyboard: every real key is eaten (the child never
-    /// sees one while the mode lasts). The chords were already served above;
-    /// `/` is the mode's own key to open the search, beside `ctrl+shift+f`.
-    fn copy_mode_key(&mut self, k: &KeyIn<'_>) -> bool {
-        let out = {
-            let t = &self.session.active_tab();
-            self.copy_mode
-                .key(k, &t.term, t.view_off, t.id, &mut self.search_session)
-        };
-        if let Some(off) = out.view_off {
-            self.session.active_tab_mut().view_off = off;
-        }
-        if let Some(txt) = out.yank {
-            if !txt.is_empty() {
-                self.copy_asked(&txt, "Copy");
-            }
-        }
-        if out.exit {
-            self.copy_left();
-        } else if out.show {
-            self.copy_show();
-        }
-        if out.open_search {
-            self.open_search();
-        }
-        true
     }
 
     /// Switches tab (Alt+N). Out of range, does nothing.

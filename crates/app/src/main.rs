@@ -22,7 +22,7 @@ mod platform;
 mod prof;
 mod pty;
 mod render;
-mod search_session;
+mod search_mode;
 mod session;
 mod shape;
 mod state;

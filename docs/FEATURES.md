@@ -125,7 +125,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   on the grid (so a row lines up with the text it covers) and from the **pointer**
   on the sidebar and the bar, which are not made of cells, then pulled inside the
   window. One box, one hit test, one key path: the arrows walk the usable rows,
-  `Enter` runs one, `Escape` or any other key closes it, and a row that cannot be
+  `Enter` runs one, `Escape` or any other key closes it (a bound chord is global
+  and runs before the menu, closing it and running its action), and a row that cannot be
   used is drawn dim and does nothing — no selection to copy, no link under the
   pointer, only one workspace left to close, `Move up` on the first card. The row
   under the pointer wears the buttons' two steps (`B82`): the box's surface is one
@@ -440,10 +441,16 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   blend into what is behind it. every match in the history and on the
   screen is highlighted (dim amber) with the current one in bright amber, and
   `Enter`/`Shift+Enter` walk them, wrapping at both ends. The view jumps so the
-  match lands on the first row. **limit:** plain text, ASCII case folding, and the
-  query is not kept after `Esc` closes the bar beyond that run's last one; no
-  regex, no whole-word mode; matches stop at 5000 (a one-letter query in a huge
-  history keeps the first 5000).
+  match lands on the first row. Chords are global and run before the bar; a key
+  the table does not bind belongs to the bar, and a modified key never enters
+  the query (it is consumed without reaching the child — `Ctrl+C` only
+  interrupts the program after `Esc` closes the bar). `Enter` on a non-empty
+  query stores it in the tab for copy-mode's `n`/`N` (entering copy-mode with
+  the bar open stores its non-empty query too); `Esc` closes the bar and
+  discards the unconfirmed query. **limit:** plain text, ASCII case folding, and
+  the query is not kept after `Esc` closes the bar beyond the tab's last
+  confirmed one; no regex, no whole-word mode; matches stop at 5000 (a
+  one-letter query in a huge history keeps the first 5000).
 - Scrollback viewer (`view_scrollback`, `Ctrl+Shift+O`): the whole history the
   cap holds plus the visible screen, **frozen** in a viewer tab — a strong
   version of the `view_off` rule, because nothing the child writes from then on
@@ -458,8 +465,12 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   photograph, edits land nowhere; macOS still `B97`.
 - Copy-mode (`copy_mode`, `Ctrl+Shift+[`, the chord toggles): the modal
   keyboard selection, tmux-style — the keyboard of the tab belongs to the mode
-  and the **child sees no key** while it lasts (the chords stay with the app,
-  so the search still opens from inside it). Arrows/`h j k l` move a cursor
+  and the **child sees no key** while it lasts (the chords are global and run
+  before the mode, so the search still opens from inside it; another key the
+  mode ignores is still consumed by the mode, including an unbound modified key
+  like `Ctrl+C`). `Esc` leaves only the top layer: a search bar over the mode
+  closes and the mode receives keys again with its cursor where it was.
+  Arrows/`h j k l` move a cursor
   over grid and scrollback (the view follows at the edges), `Home`/`End`,
   `PgUp`/`PgDn` move more; `Space` anchors the selection, again releases;
   `v` takes whole lines (a full-width block) instead of the flow a drag
