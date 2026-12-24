@@ -688,10 +688,10 @@ impl App {
     }
 
     /// Opens the context menu the pointer is standing on (`M-V`, `B64`): a card's
-    /// on the sidebar, a tab's on the bar, the bar's own strip right of the last
-    /// tab, and the grid's over the screen — which is the child's, when the child
-    /// asked for the mouse (then `Shift` asks for ours, and nothing opens without
-    /// it).
+    /// or the sidebar's empty area's on the sidebar, a tab's on the bar, the bar's
+    /// own strip right of the last tab, and the grid's over the screen — which is
+    /// the child's, when the child asked for the mouse (then `Shift` asks for ours,
+    /// and nothing opens without it).
     ///
     /// The geometry is built on demand from the pointer, so it can never go
     /// stale; what is kept is what the menu was opened **on** (the link under the
@@ -718,6 +718,13 @@ impl App {
             ),
             Hit::Bar => (
                 crate::chrome::BAR_MENU.to_vec(),
+                crate::chrome::Anchor::Pointer,
+                None,
+                None,
+                None,
+            ),
+            Hit::Sidebar => (
+                crate::chrome::SIDEBAR_MENU.to_vec(),
                 crate::chrome::Anchor::Pointer,
                 None,
                 None,
@@ -956,16 +963,9 @@ impl App {
         self.chrome.menu_layout(self.chrome_metrics())
     }
 
-    /// The pointer is on the sidebar column (`B42`).
-    ///
-    /// Broader than `card_at` on purpose: the wheel over the column belongs to
-    /// the card list even where a card is missing (a short list) or cut (the end
-    /// of the window), and there it would fall through to the grid.
+    /// The pointer is on the sidebar's own area, the same formula as `Hit::Sidebar`.
     fn in_sidebar(&self, px: f64, py: f64) -> bool {
-        let (cw, _ch, pad) = self.cell_metrics();
-        let side = f64::from(self.side_w(cw));
-        // the column starts on the tab bar's line, beside the grid
-        side > 0.0 && px >= f64::from(pad) && px < f64::from(pad) + side && py >= f64::from(pad)
+        self.chrome_metrics().on_sidebar(px, py)
     }
 
     /// How many **whole** cards fit in the sidebar column, at least one, leaving

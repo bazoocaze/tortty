@@ -436,6 +436,10 @@ pub enum Hit {
     Bar,
     /// The scrollbar (`M-M`), over the grid's last column.
     Scrollbar,
+    /// The container's area, not an item: the list is the container's. The
+    /// sidebar paints no panel, so it is the last claim — after every element
+    /// that is drawn.
+    Sidebar,
     /// Nothing of the chrome: the grid, and the child behind it.
     Grid,
 }
@@ -494,6 +498,9 @@ impl Scene<'_> {
         {
             return Hit::Scrollbar;
         }
+        if self.metrics.on_sidebar(x, y) {
+            return Hit::Sidebar;
+        }
         Hit::Grid
     }
 }
@@ -533,6 +540,21 @@ impl Metrics {
         #[allow(clippy::cast_precision_loss)]
         let height = self.rows as f32 * self.ch;
         x >= -self.cw && x < 0.0 && y >= -self.bar && y < height
+    }
+
+    /// The sidebar's own area, in window px: the column the cards are drawn in,
+    /// the bottom padding included. A container claims its empty area the way the
+    /// bar claims its top margin, because that is where its menu hangs from. No
+    /// sidebar (`I7`), no area. The divider's cell is `B101`'s and `hit` offers it
+    /// first, except in the bottom padding, where `on_divider` stops at the last
+    /// text row.
+    #[must_use]
+    pub fn on_sidebar(&self, px: f64, py: f64) -> bool {
+        if self.side <= 0.0 {
+            return false;
+        }
+        let (x, y) = self.in_origin(px, py);
+        x >= -self.side && x < 0.0 && y >= -self.bar && y < self.card_bottom()
     }
 
     /// The grid cell under the pointer (0, 0 when it is left of/above the grid).
@@ -713,7 +735,10 @@ impl Item {
 /// A context menu is a context menu: one box, drawn and hit the same way, and
 /// told apart only by **which** rows it lists and **what** it hangs from. Every
 /// menu the app has is one of these arrays, so adding a row is a variant of
-/// [`Item`] plus a line here — never a second menu to draw.
+/// [`Item`] plus a line here — never a second menu to draw. An `Item` list hangs
+/// from a container as well as from an item: a container's context is its empty
+/// area, and it lists only the rows that need no `subject` — `BAR_MENU` and
+/// `SIDEBAR_MENU`.
 ///
 /// The grid's (`M-V`), where the pointer is on a cell of the screen.
 pub static GRID_MENU: [Item; 4] = [Item::Copy, Item::Paste, Item::OpenLink, Item::NewTab];
@@ -761,6 +786,8 @@ pub static CARD_MENU: [Item; 5] = [
 pub static TAB_MENU: [Item; 2] = [Item::NewTab, Item::CloseTab];
 /// The bar's empty strip, right of the last tab: the only thing it can do.
 pub static BAR_MENU: [Item; 1] = [Item::NewTab];
+/// The sidebar's empty area: the only row that needs no `subject`.
+pub static SIDEBAR_MENU: [Item; 1] = [Item::NewWorkspace];
 
 /// What a menu hangs from.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -1281,8 +1308,17 @@ mod tests {
     /// The scene of `metrics()` with nothing open: the bar of `tabs()`, one card
     /// column, history behind the view and the pointer where the caller says.
     fn scene_at<'a>(at: (f64, f64), layout: &'a Layout, parts: Parts<'a>) -> Scene<'a> {
+        scene_with(metrics(), at, layout, parts)
+    }
+
+    fn scene_with<'a>(
+        metrics: Metrics,
+        at: (f64, f64),
+        layout: &'a Layout,
+        parts: Parts<'a>,
+    ) -> Scene<'a> {
         Scene {
-            metrics: metrics(),
+            metrics,
             window_w: 184.0 + 400.0,
             at,
             layout,
@@ -1331,6 +1367,58 @@ mod tests {
         // the divider cell sits right after `side` cells from the padding
         assert_eq!(side_at(4.0 + 18.0 * 10.0 + 5.0, 4.0, 10.0), 18);
         assert_eq!(side_at(4.0 + 25.0 * 10.0 + 1.0, 4.0, 10.0), 25);
+    }
+
+    /// The sidebar's empty area is the container's context, and its bottom
+    /// padding belongs to it while the divider stops at the last text row.
+    #[test]
+    fn the_empty_sidebar_answers_as_the_sidebar() {
+        let m = metrics();
+        let layout = Layout::build(m, &tabs(), 3, 0);
+        let at = |x, y| scene_at((x, y), &layout, Parts::default()).hit();
+        // below the last card, before the bottom edge of the column
+        assert_eq!(at(100.0, 200.0), Hit::Sidebar);
+        // the bottom padding over the divider cell: the divider has stopped
+        assert_eq!(at(180.0, 225.0), Hit::Sidebar);
+        // past `card_bottom()` the grid takes it back
+        assert_eq!(at(100.0, 229.0), Hit::Grid);
+        // the divider cell on the text rows still wins
+        assert_eq!(at(180.0, 100.0), Hit::Divider);
+        // the bar's row right of the last tab
+        assert_eq!(at(500.0, 10.0), Hit::Bar);
+        // the same row over the column is the first card, drawn from the bar
+        assert_eq!(at(10.0, 10.0), Hit::Card(0));
+        // a card, and the grid itself
+        assert_eq!(at(100.0, 30.0), Hit::Card(0));
+        assert_eq!(at(300.0, 100.0), Hit::Grid);
+        // no sidebar, no area
+        let none = Metrics { side: 0.0, ..m };
+        let none_layout = Layout::build(none, &tabs(), 3, 0);
+        let none_at = |x, y| scene_with(none, (x, y), &none_layout, Parts::default()).hit();
+        assert_eq!(none_at(100.0, 100.0), Hit::Grid);
+        // the window's left padding is not the sidebar's
+        assert_eq!(at(2.0, 100.0), Hit::Grid);
+    }
+
+    /// A sidebar menu is the width of its label plus the gutter, fits inside
+    /// the column at `SIDE_MIN` (which includes the divider cell) and is
+    /// clamped to the window's left edge.
+    #[test]
+    fn the_sidebar_menu_is_the_container_width_and_stays_in_the_window() {
+        let m = metrics();
+        let menu = Menu::build(m, &SIDEBAR_MENU, Anchor::Pointer, (0.0, 100.0));
+        assert_eq!(menu.rows.len(), 1);
+        assert_eq!(menu.items, SIDEBAR_MENU.to_vec());
+        let width = (13.0 + 2.0 * MENU_GUTTER_X) * m.cw;
+        assert_eq!(menu.rect[2], width);
+        assert_eq!(menu.rect[0], -(m.pad + m.side));
+        let min = Metrics { side: 170.0, ..m };
+        let narrow = Menu::build(min, &SIDEBAR_MENU, Anchor::Pointer, (10.0, 100.0));
+        assert_eq!(narrow.rect[2], width);
+        assert!(
+            narrow.rect[2] <= min.side,
+            "at SIDE_MIN the menu fits the column exactly"
+        );
     }
 
     /// The rest of the chrome answers where it is drawn: a card, a tab, the bar's
