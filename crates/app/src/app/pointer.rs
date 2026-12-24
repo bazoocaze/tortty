@@ -33,6 +33,92 @@ pub(crate) enum ReleaseAction {
     Ignore,
 }
 
+/// What the press does after the menu and toast checks. `Local` and
+/// `LocalOurs` call `select_input` and record nothing/`Ours`; `Chrome` runs
+/// the card/tab/divider action and records `Ours`; `Child` reports the press.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PressRoute {
+    Child,
+    Local,
+    LocalOurs,
+    Chrome,
+}
+
+fn press_route(
+    hit: crate::chrome::Hit,
+    btn: u8,
+    mode: u8,
+    escape: bool,
+    held_child: bool,
+) -> PressRoute {
+    use crate::chrome::Hit;
+    if escape && !held_child && (btn == crate::mouse::LEFT || btn == crate::mouse::MIDDLE) {
+        return if btn == crate::mouse::MIDDLE {
+            PressRoute::LocalOurs
+        } else {
+            PressRoute::Local
+        };
+    }
+    if mode == 0 {
+        return PressRoute::Local;
+    }
+    if matches!(hit, Hit::Card(_) | Hit::Tab(_) | Hit::Divider)
+        || (hit == Hit::Sidebar && btn == crate::mouse::LEFT)
+    {
+        return PressRoute::Chrome;
+    }
+    PressRoute::Child
+}
+
+/// What a left press does on the local path (`select_input`). `Background`
+/// records no selection; `Select` arms the grid's selection gesture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LeftPress {
+    Card(usize),
+    Tab(usize),
+    Scrollbar,
+    Divider,
+    Background,
+    Select,
+}
+
+fn left_press(hit: crate::chrome::Hit) -> LeftPress {
+    use crate::chrome::Hit;
+    match hit {
+        Hit::Card(i) => LeftPress::Card(i),
+        Hit::Tab(i) => LeftPress::Tab(i),
+        Hit::Scrollbar => LeftPress::Scrollbar,
+        Hit::Divider => LeftPress::Divider,
+        Hit::Bar | Hit::Sidebar => LeftPress::Background,
+        Hit::Grid | Hit::Menu | Hit::MenuRow(_) | Hit::Toast => LeftPress::Select,
+    }
+}
+
+/// What a middle press does on the local path (`select_input`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MiddlePress {
+    CloseWorkspace(usize),
+    CloseTab(usize),
+    Consumed,
+    Paste,
+}
+
+fn middle_press(hit: crate::chrome::Hit) -> MiddlePress {
+    use crate::chrome::Hit;
+    match hit {
+        Hit::Card(i) => MiddlePress::CloseWorkspace(i),
+        Hit::Tab(i) => MiddlePress::CloseTab(i),
+        Hit::Divider => MiddlePress::Consumed,
+        Hit::Grid
+        | Hit::Scrollbar
+        | Hit::Bar
+        | Hit::Sidebar
+        | Hit::Menu
+        | Hit::MenuRow(_)
+        | Hit::Toast => MiddlePress::Paste,
+    }
+}
+
 fn release_action(owner: Option<PressOwner>, mode: u8, local: bool) -> ReleaseAction {
     match owner {
         Some(PressOwner::Child) if mode != 0 => ReleaseAction::Child,
@@ -196,54 +282,43 @@ impl App {
         // press decides the gesture: it starts one only when the child holds no
         // button, and its release ends it even with the modifier already up.
         let escape = escapes_child(btn, self.mods.shift_key(), self.mods.alt_key());
-        if btn == crate::mouse::LEFT && escape && !self.chrome.has_held_child() {
-            self.select_input(state, button, hit);
-            return;
-        }
-        if btn == crate::mouse::MIDDLE && escape && !self.chrome.has_held_child() {
-            self.select_input(state, button, hit);
-            self.chrome.record_press(btn, PressOwner::Ours);
-            return;
-        }
-        if self.session.active_tab().term.mouse_mode == 0 {
-            self.select_input(state, button, hit);
-            return;
-        }
-        // a click on a workspace card or on a tab does not go to the child
-        // either: it is chrome, and it behaves exactly as it does without the
-        // mouse reported (`mc` is where the missing rename showed up). The
-        // scrollbar is the one exception: with the child reporting the mouse the
-        // last column is its own, so the strip is not claimed here.
-        match hit {
-            crate::chrome::Hit::Card(i) => {
-                self.press_card(i, btn);
-                self.chrome.record_press(btn, PressOwner::Ours);
-                return;
+        let mode = self.session.active_tab().term.mouse_mode;
+        let route = press_route(hit, btn, mode, escape, self.chrome.has_held_child());
+        match route {
+            PressRoute::Child => {
+                // F19: the app draws live; a click on the history only makes sense
+                // after going back to it
+                self.session.active_tab_mut().view_off = 0;
+                self.chrome.record_press(btn, PressOwner::Child);
+                self.report_mouse(btn, true, false);
+                if let Some(w) = self.window.as_ref() {
+                    w.request_redraw();
+                }
             },
-            crate::chrome::Hit::Tab(i) => {
-                self.press_tab(i, btn);
+            PressRoute::Local => self.select_input(state, button, hit),
+            PressRoute::LocalOurs => {
+                self.select_input(state, button, hit);
                 self.chrome.record_press(btn, PressOwner::Ours);
-                return;
             },
-            crate::chrome::Hit::Divider => {
-                if btn == crate::mouse::LEFT {
-                    self.chrome.start_divider_drag(btn);
-                } else {
-                    self.chrome.clear_divider_drag_for(btn);
+            PressRoute::Chrome => {
+                use crate::chrome::Hit;
+                match hit {
+                    Hit::Card(i) => self.press_card(i, btn),
+                    Hit::Tab(i) => self.press_tab(i, btn),
+                    Hit::Divider => {
+                        if btn == crate::mouse::LEFT {
+                            self.chrome.start_divider_drag(btn);
+                        } else {
+                            self.chrome.clear_divider_drag_for(btn);
+                        }
+                    },
+                    _ => {},
                 }
                 self.chrome.record_press(btn, PressOwner::Ours);
-                self.update_divider_cursor();
-                return;
+                if hit == Hit::Divider {
+                    self.update_divider_cursor();
+                }
             },
-            _ => {},
-        }
-        // F19: the app draws live; a click on the history only makes sense
-        // after going back to it
-        self.session.active_tab_mut().view_off = 0;
-        self.chrome.record_press(btn, PressOwner::Child);
-        self.report_mouse(btn, true, false);
-        if let Some(w) = self.window.as_ref() {
-            w.request_redraw();
         }
     }
 
@@ -526,35 +601,36 @@ impl App {
         button: winit::event::MouseButton,
         hit: crate::chrome::Hit,
     ) {
-        use crate::chrome::Hit;
         use winit::event::MouseButton::{Left, Middle};
         match (state, button) {
             (ElementState::Pressed, Left) => {
                 // the sidebar, the bar and the scrollbar are chrome: they answer
                 // first, with or without the child asking for the mouse, and in
                 // the order `chrome::Scene::hit` answers
-                match hit {
-                    Hit::Card(i) => {
+                match left_press(hit) {
+                    LeftPress::Card(i) => {
                         self.press_card(i, crate::mouse::LEFT);
                         return;
                     },
-                    Hit::Tab(i) => {
+                    LeftPress::Tab(i) => {
                         self.press_tab(i, crate::mouse::LEFT);
                         return;
                     },
                     // a press on the scrollbar drags the view, not the text
-                    Hit::Scrollbar => {
+                    LeftPress::Scrollbar => {
                         self.chrome.start_scroll_drag(crate::mouse::LEFT);
                         self.scroll_to_y(self.cursor_px.1);
                         return;
                     },
                     // `B101`: a press on the divider resizes the sidebar
-                    Hit::Divider => {
+                    LeftPress::Divider => {
                         self.chrome.start_divider_drag(crate::mouse::LEFT);
                         self.update_divider_cursor();
                         return;
                     },
-                    _ => {},
+                    // the background of a chrome selects nothing
+                    LeftPress::Background => return,
+                    LeftPress::Select => {},
                 }
                 self.chrome.clear_bar_press();
                 // clicking the history does NOT go back to live: the drag is
@@ -600,19 +676,19 @@ impl App {
             (ElementState::Pressed, Middle) => {
                 // middle button on the CARD closes the workspace (I9); on the TAB
                 // it closes the tab; on the grid it pastes PRIMARY
-                match hit {
-                    Hit::Card(i) => {
+                match middle_press(hit) {
+                    MiddlePress::CloseWorkspace(i) => {
                         self.close_workspace(i);
                         return;
                     },
-                    Hit::Tab(i) => {
+                    MiddlePress::CloseTab(i) => {
                         self.chrome.clear_bar_press();
                         self.close_tab_at(i);
                         return;
                     },
                     // `B101`: the divider has no middle-click action
-                    Hit::Divider => return,
-                    _ => {},
+                    MiddlePress::Consumed => return,
+                    MiddlePress::Paste => {},
                 }
                 // pasting talks to the app, so the view goes back to live
                 self.session.active_tab_mut().view_off = 0;
@@ -715,5 +791,109 @@ mod tests {
         // changed before the release) still ends locally
         assert_eq!(release_action(None, 2, true), ReleaseAction::Local);
         assert_eq!(release_action(None, 0, false), ReleaseAction::Local);
+    }
+
+    /// One owner decision for the press: the chrome keeps its press, the local
+    /// paths select or close, and the child only hears about its own buttons.
+    #[test]
+    fn the_chrome_keeps_its_press_and_the_local_gesture_records_nothing() {
+        use crate::chrome::Hit;
+        use crate::mouse::{BACK, FORWARD, LEFT, MIDDLE, RIGHT};
+        use PressRoute::{Child, Chrome, Local, LocalOurs};
+
+        // mode 0, no escape: everything is local
+        for btn in [LEFT, MIDDLE, RIGHT, BACK, FORWARD] {
+            for hit in [
+                Hit::Card(0),
+                Hit::Tab(0),
+                Hit::Scrollbar,
+                Hit::Divider,
+                Hit::Bar,
+                Hit::Sidebar,
+                Hit::Grid,
+            ] {
+                assert_eq!(
+                    press_route(hit, btn, 0, false, false),
+                    Local,
+                    "mode 0, hit {hit:?}, btn {btn}"
+                );
+            }
+        }
+        // the escape takes Left local and Middle local-ours for any hit
+        for hit in [
+            Hit::Card(0),
+            Hit::Tab(0),
+            Hit::Scrollbar,
+            Hit::Divider,
+            Hit::Bar,
+            Hit::Sidebar,
+            Hit::Grid,
+        ] {
+            assert_eq!(press_route(hit, LEFT, 3, true, false), Local);
+            assert_eq!(press_route(hit, MIDDLE, 3, true, false), LocalOurs);
+            // with the child holding a button the escape does not fire
+            assert_ne!(press_route(hit, LEFT, 3, true, true), Local);
+        }
+        // mode 3, no escape: the chrome keeps the press, the child gets the rest
+        for (hit, left, middle, other) in [
+            (Hit::Card(0), Chrome, Chrome, Chrome),
+            (Hit::Tab(0), Chrome, Chrome, Chrome),
+            (Hit::Divider, Chrome, Chrome, Chrome),
+            (Hit::Sidebar, Chrome, Child, Child),
+            (Hit::Bar, Child, Child, Child),
+            (Hit::Scrollbar, Child, Child, Child),
+            (Hit::Grid, Child, Child, Child),
+        ] {
+            assert_eq!(press_route(hit, LEFT, 3, false, false), left, "{hit:?}");
+            assert_eq!(press_route(hit, MIDDLE, 3, false, false), middle, "{hit:?}");
+            assert_eq!(press_route(hit, RIGHT, 3, false, false), other, "{hit:?}");
+            assert_eq!(press_route(hit, BACK, 3, false, false), other, "{hit:?}");
+            assert_eq!(press_route(hit, FORWARD, 3, false, false), other, "{hit:?}");
+            // the escape only changes Left/Middle, and only without a child hold
+            assert_eq!(press_route(hit, LEFT, 3, true, true), left, "{hit:?}");
+            assert_eq!(press_route(hit, MIDDLE, 3, true, true), middle, "{hit:?}");
+            assert_eq!(press_route(hit, RIGHT, 3, true, false), other);
+            assert_eq!(press_route(hit, BACK, 3, true, false), other);
+            assert_eq!(press_route(hit, FORWARD, 3, true, false), other);
+        }
+        // the run-1 trap: middle on a card/tab with the child reporting is the
+        // chrome's (switches), never the local close, unless Shift escapes it
+        assert_eq!(press_route(Hit::Card(0), MIDDLE, 3, false, false), Chrome);
+        assert_eq!(press_route(Hit::Tab(0), MIDDLE, 3, false, false), Chrome);
+        assert_eq!(press_route(Hit::Card(0), MIDDLE, 3, true, true), Chrome);
+        assert_eq!(press_route(Hit::Tab(0), MIDDLE, 3, true, true), Chrome);
+        assert_eq!(press_route(Hit::Card(0), MIDDLE, 3, true, false), LocalOurs);
+        assert_eq!(press_route(Hit::Tab(0), MIDDLE, 3, true, false), LocalOurs);
+    }
+
+    /// Every `Hit` variant has one left and one middle action, so the
+    /// `select_input` tables cannot silently lose a chrome arm.
+    #[test]
+    fn every_hit_keeps_its_left_and_middle_action() {
+        use crate::chrome::Hit;
+        use LeftPress::{Background, Card, Divider, Scrollbar, Select, Tab};
+        use MiddlePress::{CloseTab, CloseWorkspace, Consumed, Paste};
+
+        assert_eq!(left_press(Hit::Card(2)), Card(2));
+        assert_eq!(left_press(Hit::Tab(3)), Tab(3));
+        assert_eq!(left_press(Hit::Scrollbar), Scrollbar);
+        assert_eq!(left_press(Hit::Divider), Divider);
+        assert_eq!(left_press(Hit::Bar), Background);
+        assert_eq!(left_press(Hit::Sidebar), Background);
+        assert_eq!(left_press(Hit::Grid), Select);
+        assert_eq!(left_press(Hit::Menu), Select);
+        assert_eq!(left_press(Hit::MenuRow(0)), Select);
+        assert_eq!(left_press(Hit::Toast), Select);
+
+        assert_eq!(middle_press(Hit::Card(2)), CloseWorkspace(2));
+        assert_eq!(middle_press(Hit::Tab(3)), CloseTab(3));
+        assert_eq!(middle_press(Hit::Divider), Consumed);
+        assert_eq!(middle_press(Hit::Sidebar), Paste);
+        assert_eq!(middle_press(Hit::Bar), Paste);
+        assert_eq!(middle_press(Hit::Scrollbar), Paste);
+        assert_eq!(middle_press(Hit::Grid), Paste);
+        assert_eq!(middle_press(Hit::Menu), Paste);
+        assert_eq!(middle_press(Hit::MenuRow(0)), Paste);
+        assert_eq!(middle_press(Hit::Toast), Paste);
     }
 }
