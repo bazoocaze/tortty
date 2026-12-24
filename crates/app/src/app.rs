@@ -647,12 +647,6 @@ impl App {
         (x as usize, y as usize)
     }
 
-    /// Index of the tab under the cursor, if it is in the bar strip (`M-Q`: the
-    /// rects come from the same layout the bar is drawn from).
-    fn tab_at(&self, px: f64, py: f64) -> Option<usize> {
-        self.chrome_layout().tab_at(px, py)
-    }
-
     /// The pointer is on the open menu's box but not on one of its rows (`B82`):
     /// the gutter above, between and below them.
     fn menu_holds_pointer(&self) -> bool {
@@ -748,9 +742,9 @@ impl App {
                     search,
                 )
             },
-            // the notice dismisses itself, the divider is a drag handle, and an
-            // open menu is not a context
-            Hit::Toast | Hit::Divider | Hit::Menu | Hit::MenuRow(_) => return false,
+            // the notice dismisses itself, the divider is a drag handle, the
+            // padding is outside the grid, and an open menu is not a context
+            Hit::Toast | Hit::Divider | Hit::Menu | Hit::MenuRow(_) | Hit::Padding => return false,
         };
         // a link can only be under the pointer where there are cells to hold it
         let link = match anchor {
@@ -788,17 +782,10 @@ impl App {
         image_target(&tab.term, tab.view_off, col, row)
     }
 
-    /// Whether the pointer is over the grid's own area (not the sidebar, not the
-    /// bar, not the margin).
+    /// Whether the pointer is over the grid's own cells, the same formula as
+    /// `Hit::Grid`.
     fn in_grid(&self, px: f64, py: f64) -> bool {
-        let metrics = self.chrome_metrics();
-        let (x, y) = metrics.in_origin(px, py);
-        #[allow(clippy::cast_precision_loss)]
-        let (width, height) = (
-            metrics.cols as f32 * metrics.cw,
-            metrics.rows as f32 * metrics.ch,
-        );
-        x >= 0.0 && y >= 0.0 && x < width && y < height
+        self.chrome_metrics().on_grid(px, py)
     }
 
     /// Whether one row of a menu can do anything right now. `subject` is the card
@@ -961,11 +948,6 @@ impl App {
     /// The chrome layout of the open menu (built from the pointer each time).
     fn menu_layout(&self) -> Option<crate::chrome::Menu> {
         self.chrome.menu_layout(self.chrome_metrics())
-    }
-
-    /// The pointer is on the sidebar's own area, the same formula as `Hit::Sidebar`.
-    fn in_sidebar(&self, px: f64, py: f64) -> bool {
-        self.chrome_metrics().on_sidebar(px, py)
     }
 
     /// How many **whole** cards fit in the sidebar column, at least one, leaving

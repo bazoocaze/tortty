@@ -518,11 +518,19 @@ impl Chrome {
     ) -> bool {
         self.bar_press = None;
         self.bar_button = None;
+        self.card_walk = None;
+        // the drag and the double click belong to the left button; another
+        // button only chooses the workspace
+        if button != crate::mouse::LEFT {
+            self.card_press = None;
+            self.card_button = None;
+            self.card_click = None;
+            return false;
+        }
         // the drag starts from here (`B49`); it only moves after 3 px, so the
         // double click that renames is never a drag by accident
         self.card_press = Some((i, at));
         self.card_button = Some(button);
-        self.card_walk = None;
         let double = self.card_click.is_some_and(|(j, when)| {
             j == i && now.saturating_duration_since(when).as_millis() < 400
         });
@@ -541,8 +549,13 @@ impl Chrome {
         self.card_press = None;
         self.card_button = None;
         self.card_walk = None;
-        self.bar_press = Some((i, x));
-        self.bar_button = Some(button);
+        self.bar_press = None;
+        self.bar_button = None;
+        // only the left button starts the reorder drag
+        if button == crate::mouse::LEFT {
+            self.bar_press = Some((i, x));
+            self.bar_button = Some(button);
+        }
     }
 
     pub(crate) fn start_divider_drag(&mut self, button: u8) {
@@ -1112,6 +1125,47 @@ mod tests {
         let moved = c.card_drag(20.0, 60.0, &l, 3, now);
         assert_eq!(moved, Some((0, 1)), "past the threshold it drops on card 1");
         assert_eq!(c.card_press, Some((1, (20.0, 20.0))));
+    }
+
+    #[test]
+    fn only_the_left_button_arms_the_card_drag_or_the_double_click() {
+        let mut c = Chrome::new();
+        let t0 = Instant::now();
+        assert!(!c.press_card(1, (10.0, 20.0), t0, crate::mouse::MIDDLE));
+        assert!(!c.card_pressing());
+        assert!(
+            !c.press_card(
+                1,
+                (10.0, 20.0),
+                t0 + Duration::from_millis(100),
+                crate::mouse::MIDDLE
+            ),
+            "two middle presses are not a rename"
+        );
+        assert!(!c.card_pressing());
+        c.press_tab(0, 10.0, crate::mouse::MIDDLE);
+        assert!(!c.bar_pressing());
+        assert!(!c.press_card(1, (10.0, 20.0), t0, crate::mouse::LEFT));
+        assert!(c.card_pressing(), "the left button still starts the drag");
+        c.press_tab(0, 10.0, crate::mouse::LEFT);
+        assert!(c.bar_pressing(), "and the tab drag");
+        let mut c = Chrome::new();
+        assert!(!c.press_card(0, (10.0, 20.0), t0, crate::mouse::LEFT));
+        assert!(!c.press_card(
+            0,
+            (10.0, 20.0),
+            t0 + Duration::from_millis(100),
+            crate::mouse::MIDDLE
+        ));
+        assert!(
+            !c.press_card(
+                0,
+                (10.0, 20.0),
+                t0 + Duration::from_millis(200),
+                crate::mouse::LEFT
+            ),
+            "a non-left press clears the double-click timer"
+        );
     }
 
     #[test]

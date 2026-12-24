@@ -106,6 +106,11 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   `alternateScroll` rule, `B85`): `less` never asks for the mouse without
   `--mouse`, and the history behind the alt screen is not what the user is
   looking at — the alt-screen flip also puts the view back on the live screen.
+  **limit:** the child hears the mouse only over the grid: presses, motion and
+  the wheel on the tab bar, the sidebar, the menu, the notice or the window's
+  padding stay with the app (a drag the child started stays captured until its
+  button is released). The scrollbar strip sits on the grid's last column, so
+  with `?1000` it is the child's.
 - Selection: drag with a 3 px threshold, double click for the word (a word ends
   only at whitespace, so a path comes out whole), triple click for the whole
   line — a soft-wrapped line included —, absolute anchor that survives scrolling
@@ -115,8 +120,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   across a resize by its two corners (the reflow does not re-derive the
   rectangle), and with the child asking for the mouse a plain drag is reported
   to it instead: `Shift`+drag takes it back (`B88`) and `Alt`+drag draws the
-  block. A press on the bar's strip or on the sidebar's empty area arms no
-  selection: there is no cell under them.
+  block. A press on the bar's strip, on the sidebar's empty area or on the
+  window's padding arms no selection: there is no cell under them.
 - Context menu (`M-V`, `B64`): **one menu, five contexts**, chosen by where the
   pointer is — on the grid (**Copy**, **Paste**, **Open link**, **New tab**), on a
   workspace card (**New workspace**, **Rename**, **Move up**, **Move down**,
@@ -352,8 +357,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   the first card's top row, and the wheel over the column keeps working with the
   button held. The wheel walks the card list only in the column up to
   `card_bottom()`; the last `r` px below the cards
-  (`r = (window_h − 2·pad − bar) mod ch`, 0 when divisible) are the grid's, so
-  the wheel there scrolls the terminal.
+  (`r = (window_h − 2·pad − bar) mod ch`, 0 when divisible) are window padding,
+  where the wheel does nothing.
 - **The sidebar resizes** (`B101`): a one-cell divider between the cards and the
   grid, a vertical line in the grid's ink pulled 30% towards its background,
   from the bar's line to the last row. The line brightens to 55% and the cursor

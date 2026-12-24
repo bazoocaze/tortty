@@ -177,23 +177,21 @@ impl Scrollbar {
         ([x, 0.0, strip, track_h], [x, y, strip, thumb_h])
     }
 
-    /// The pixel target of a press, in window px: the strip **plus the sliver
-    /// between the grid's right edge and the window's**. `cols * cw` is rounded
-    /// down, so the last column does not reach the border and a press there would
-    /// fall through to the text and start a selection. `window_w` is the window's
-    /// width in px.
+    /// The pixel target of a press, in window px: the strip on the grid's last
+    /// column, clipped to the grid's right edge so the window padding is never
+    /// a scrollbar. `window_w` is the window's width in px.
     #[must_use]
     pub fn hit(&self, m: Metrics, window_w: f64, px: f64, py: f64) -> bool {
         let strip = Self::width(m);
         #[allow(clippy::cast_precision_loss)]
         let grid_right = m.pad + m.side + m.cols as f32 * m.cw;
         #[allow(clippy::cast_precision_loss)]
-        let right = window_w as f32;
-        let left = f64::from((grid_right - strip).min(right - strip).max(0.0));
+        let right = grid_right.min(window_w as f32);
+        let left = f64::from((right - strip).max(0.0));
         let top = f64::from(m.pad + m.bar);
         #[allow(clippy::cast_precision_loss)]
         let height = self.rows as f64 * f64::from(m.ch);
-        px >= left && px < window_w && py >= top && py < top + height
+        px >= left && px < f64::from(right) && py >= top && py < top + height
     }
 
     /// The view offset a press at `py` asks for: the thumb follows the pointer,
@@ -440,6 +438,10 @@ pub enum Hit {
     /// sidebar paints no panel, so it is the last claim — after every element
     /// that is drawn.
     Sidebar,
+    /// Outside the grid and outside every chrome element: the window's padding,
+    /// or a point past the grid. Nothing sends its mouse to the child and no
+    /// menu hangs from it.
+    Padding,
     /// Nothing of the chrome: the grid, and the child behind it.
     Grid,
 }
@@ -501,7 +503,11 @@ impl Scene<'_> {
         if self.metrics.on_sidebar(x, y) {
             return Hit::Sidebar;
         }
-        Hit::Grid
+        if self.metrics.on_grid(x, y) {
+            Hit::Grid
+        } else {
+            Hit::Padding
+        }
     }
 }
 
@@ -555,6 +561,16 @@ impl Metrics {
         }
         let (x, y) = self.in_origin(px, py);
         x >= -self.side && x < 0.0 && y >= -self.bar && y < self.card_bottom()
+    }
+
+    /// The grid's own cells in window px: where a press or a buttonless motion
+    /// can reach the child. A child drag already held stays captured.
+    #[must_use]
+    pub fn on_grid(&self, px: f64, py: f64) -> bool {
+        let (x, y) = self.in_origin(px, py);
+        #[allow(clippy::cast_precision_loss)]
+        let (width, height) = (self.cols as f32 * self.cw, self.rows as f32 * self.ch);
+        x >= 0.0 && y >= 0.0 && x < width && y < height
     }
 
     /// The grid cell under the pointer (0, 0 when it is left of/above the grid).
@@ -1380,8 +1396,8 @@ mod tests {
         assert_eq!(at(100.0, 200.0), Hit::Sidebar);
         // the bottom padding over the divider cell: the divider has stopped
         assert_eq!(at(180.0, 225.0), Hit::Sidebar);
-        // past `card_bottom()` the grid takes it back
-        assert_eq!(at(100.0, 229.0), Hit::Grid);
+        // past `card_bottom()` the grid and the sidebar are both gone
+        assert_eq!(at(100.0, 228.0), Hit::Padding);
         // the divider cell on the text rows still wins
         assert_eq!(at(180.0, 100.0), Hit::Divider);
         // the bar's row right of the last tab
@@ -1396,8 +1412,27 @@ mod tests {
         let none_layout = Layout::build(none, &tabs(), 3, 0);
         let none_at = |x, y| scene_with(none, (x, y), &none_layout, Parts::default()).hit();
         assert_eq!(none_at(100.0, 100.0), Hit::Grid);
-        // the window's left padding is not the sidebar's
-        assert_eq!(at(2.0, 100.0), Hit::Grid);
+        // the window's left padding is not the sidebar's and not the grid's
+        assert_eq!(at(2.0, 100.0), Hit::Padding);
+        // the bottom padding under the grid is padding too
+        assert_eq!(at(300.0, 225.0), Hit::Padding);
+        // with history, the scrollbar wins on its strip inside the grid but
+        // never in the right padding
+        let sb = Scrollbar::new(90, m.rows, 0).expect("there is history");
+        let with_sb = |x, y| {
+            scene_at(
+                (x, y),
+                &layout,
+                Parts {
+                    scrollbar: Some(&sb),
+                    ..Parts::default()
+                },
+            )
+            .hit()
+        };
+        assert_eq!(with_sb(580.0, 100.0), Hit::Scrollbar);
+        assert_eq!(with_sb(584.0, 100.0), Hit::Padding, "at the grid edge");
+        assert_eq!(with_sb(585.0, 100.0), Hit::Padding, "in the right padding");
     }
 
     /// A sidebar menu is the width of its label plus the gutter, fits inside
@@ -1480,8 +1515,7 @@ mod tests {
 
     /// The strip is the grid's last `SCROLLBAR_W` px and the thumb its full height
     /// when the view follows the output. The numbers are the ones the painter
-    /// gets, and the press target is wider than the strip only by the sliver to
-    /// the window's edge.
+    /// gets, and the press target stops at the grid's right edge.
     #[test]
     fn the_scrollbar_says_the_same_thing_to_the_painter_and_to_the_press() {
         let m = metrics();
@@ -1493,12 +1527,19 @@ mod tests {
         assert_eq!(thumb[1] + thumb[3], track[3]);
         // one track height is 10 rows over 100 lines of history
         assert!((thumb[3] - 20.0).abs() < 0.01);
-        // the press: the strip, plus the sliver between the grid and the window
+        // the press: the strip up to the grid's right edge, never past it
         let window_w = f64::from(m.pad + m.side) + 400.0; // 40 cols * 10 = 400
         let strip_left = f64::from(m.pad + m.side) + f64::from(track[0]);
         let mid_y = f64::from(m.pad + m.bar) + 100.0;
         assert!(sb.hit(m, window_w, strip_left, mid_y), "on the strip");
-        assert!(sb.hit(m, window_w, window_w - 1.0, mid_y), "the sliver");
+        assert!(
+            sb.hit(m, window_w, window_w - 1.0, mid_y),
+            "the last pixel of the grid"
+        );
+        assert!(
+            !sb.hit(m, window_w, window_w, mid_y),
+            "the right edge is already outside"
+        );
         assert!(
             !sb.hit(m, window_w, strip_left - 1.0, mid_y),
             "one pixel left of the strip is text"
@@ -1507,6 +1548,9 @@ mod tests {
             !sb.hit(m, window_w, strip_left, f64::from(m.pad + m.bar) - 1.0),
             "above the grid is the bar"
         );
+        // the right padding belongs to no scrollbar, even with history behind
+        let padded_w = window_w + f64::from(m.pad);
+        assert!(!sb.hit(m, padded_w, window_w + 1.0, mid_y), "right padding");
         // nothing to scroll, no strip: the same `None` the drawing leaves
         assert!(Scrollbar::new(0, m.rows, 0).is_none());
         assert!(Scrollbar::new(90, 0, 0).is_none());

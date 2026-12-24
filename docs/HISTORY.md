@@ -3,6 +3,19 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-23 — the child hears the mouse only over the grid
+
+- The empty tab bar, sidebar, padding, menu and notice leaked presses, wheel and
+  `?1003` motion to a mouse-reporting child at clamped coordinates.
+  `Hit::Padding` separates the window margin from `Hit::Grid`, `wheel_surface`
+  routes the wheel by the scene hits, `motion_reaches_child` limits buttonless
+  motion, and `press_route` gives only `Grid`/`Scrollbar` to `Child`;
+  `press_card`/`press_tab` arm drag and double-click only for `Left`; releasing
+  a local gesture over an open menu no longer drops the release. Xvfb probes:
+  bar strip left/middle/wheel sent `0` bytes; sidebar/bar/padding motion sent
+  `0`; middle drag left tab order unchanged while left drag reordered; menu
+  release no longer moved the selection.
+
 ## 2026-12-23 — the sidebar as the fifth context of the menu
 
 - Two decisions: an `Item` list hangs from a container as well as from an item,

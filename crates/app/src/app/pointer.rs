@@ -35,7 +35,8 @@ pub(crate) enum ReleaseAction {
 
 /// What the press does after the menu and toast checks. `Local` and
 /// `LocalOurs` call `select_input` and record nothing/`Ours`; `Chrome` runs
-/// the card/tab/divider action and records `Ours`; `Child` reports the press.
+/// the chrome action (nothing on a container's background) and records `Ours`;
+/// `Child` reports the press.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PressRoute {
     Child,
@@ -62,12 +63,44 @@ fn press_route(
     if mode == 0 {
         return PressRoute::Local;
     }
-    if matches!(hit, Hit::Card(_) | Hit::Tab(_) | Hit::Divider)
-        || (hit == Hit::Sidebar && btn == crate::mouse::LEFT)
-    {
-        return PressRoute::Chrome;
+    match hit {
+        Hit::Card(_) | Hit::Tab(_) | Hit::Divider => PressRoute::Chrome,
+        Hit::Grid | Hit::Scrollbar => PressRoute::Child,
+        // the chrome background and the window padding are consumed as chrome:
+        // no button reaches the child outside the grid
+        Hit::Bar | Hit::Sidebar | Hit::Padding | Hit::Menu | Hit::MenuRow(_) | Hit::Toast => {
+            PressRoute::Chrome
+        },
     }
-    PressRoute::Child
+}
+
+/// Where the wheel lands, by the same scene order the press uses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WheelSurface {
+    Cards,
+    Tabs,
+    Grid,
+    Ignore,
+}
+
+fn wheel_surface(hit: crate::chrome::Hit) -> WheelSurface {
+    use crate::chrome::Hit;
+    match hit {
+        Hit::Card(_) | Hit::Sidebar | Hit::Divider => WheelSurface::Cards,
+        Hit::Tab(_) | Hit::Bar => WheelSurface::Tabs,
+        Hit::Grid | Hit::Scrollbar => WheelSurface::Grid,
+        Hit::Menu | Hit::MenuRow(_) | Hit::Toast | Hit::Padding => WheelSurface::Ignore,
+    }
+}
+
+/// Whether a pure motion can reach the child: over the grid, or while the child
+/// already holds a button (the drag it started stays captured).
+fn motion_reaches_child(hit: crate::chrome::Hit, held: Option<u8>) -> bool {
+    held.is_some()
+        || matches!(
+            hit,
+            crate::chrome::Hit::Grid | crate::chrome::Hit::Scrollbar
+        )
 }
 
 /// What a left press does on the local path (`select_input`). `Background`
@@ -89,7 +122,7 @@ fn left_press(hit: crate::chrome::Hit) -> LeftPress {
         Hit::Tab(i) => LeftPress::Tab(i),
         Hit::Scrollbar => LeftPress::Scrollbar,
         Hit::Divider => LeftPress::Divider,
-        Hit::Bar | Hit::Sidebar => LeftPress::Background,
+        Hit::Bar | Hit::Sidebar | Hit::Padding => LeftPress::Background,
         Hit::Grid | Hit::Menu | Hit::MenuRow(_) | Hit::Toast => LeftPress::Select,
     }
 }
@@ -113,6 +146,7 @@ fn middle_press(hit: crate::chrome::Hit) -> MiddlePress {
         | Hit::Scrollbar
         | Hit::Bar
         | Hit::Sidebar
+        | Hit::Padding
         | Hit::Menu
         | Hit::MenuRow(_)
         | Hit::Toast => MiddlePress::Paste,
@@ -220,6 +254,9 @@ impl App {
         }
         let mode = self.session.active_tab().term.mouse_mode;
         let held = self.chrome.held_child();
+        if !motion_reaches_child(now, held) {
+            return;
+        }
         if let Some(b) = crate::mouse::motion_button(mode, held) {
             self.report_mouse(b, true, true);
         }
@@ -360,14 +397,6 @@ impl App {
         let mode = self.session.active_tab().term.mouse_mode;
         let local = self.local_gesture_active();
         let action = release_action(owner, mode, local);
-        if owner.is_none()
-            && matches!(
-                self.chrome_hit(),
-                crate::chrome::Hit::Menu | crate::chrome::Hit::MenuRow(_)
-            )
-        {
-            return;
-        }
         match action {
             ReleaseAction::Child => self.report_mouse(btn, false, false),
             ReleaseAction::DiscardChild | ReleaseAction::Ignore => return,
@@ -432,46 +461,52 @@ impl App {
     /// is history rolling (the wheel reading history is still ours).
     #[allow(clippy::too_many_lines)] // the wheel regions stay together
     pub(super) fn on_wheel(&mut self, delta: MouseScrollDelta) {
-        // the wheel on the sidebar walks the card list (`B42`): a workspace past
-        // the bottom of the window has no other way in with the mouse
-        if self.in_sidebar(self.cursor_px.0, self.cursor_px.1) {
-            let ch = self.renderer.as_ref().map_or(19.0, |r| r.fonts.ch);
-            let lines = match delta {
-                MouseScrollDelta::LineDelta(_, y) => y,
-                MouseScrollDelta::PixelDelta(p) => p.y as f32 / ch,
-            };
-            let n = self.chrome.card_notches(lines);
-            if n == 0 {
+        match wheel_surface(self.chrome_hit()) {
+            // the wheel on the sidebar walks the card list (`B42`): a workspace
+            // past the bottom of the window has no other way in with the mouse
+            WheelSurface::Cards => {
+                let ch = self.renderer.as_ref().map_or(19.0, |r| r.fonts.ch);
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / ch,
+                };
+                let n = self.chrome.card_notches(lines);
+                if n == 0 {
+                    return;
+                }
+                // up (positive) goes back one card, like the history above
+                let (ws, vis) = (self.session.ws_count(), self.cards_visible());
+                if self.chrome.scroll_cards(-i64::from(n), ws, vis) {
+                    self.redraw();
+                }
                 return;
-            }
-            // up (positive) goes back one card, like the history above
-            let (ws, vis) = (self.session.ws_count(), self.cards_visible());
-            if self.chrome.scroll_cards(-i64::from(n), ws, vis) {
-                self.redraw();
-            }
-            return;
-        }
-        // the wheel on the tab bar cycles through them (I11); on the grid it
-        // scrolls
-        if self.tab_at(self.cursor_px.0, self.cursor_px.1).is_some() {
-            let ch = self.renderer.as_ref().map_or(19.0, |r| r.fonts.ch);
-            // the units are the raw ones, as in the child's branch below: a
-            // detent is one notch, a pixel delta is cell heights of finger. One
-            // event per notch — with `signum` even a fraction of a detent — made
-            // a whisper of the touchpad a storm of tabs (2026-11-07).
-            let lines = match delta {
-                MouseScrollDelta::LineDelta(_, y) => y,
-                MouseScrollDelta::PixelDelta(p) => p.y as f32 / ch,
-            };
-            let n = self.chrome.bar_notches(lines);
-            if n == 0 {
+            },
+            // the wheel on the tab bar cycles through them (I11); on the grid it
+            // scrolls
+            WheelSurface::Tabs => {
+                let ch = self.renderer.as_ref().map_or(19.0, |r| r.fonts.ch);
+                // the units are the raw ones, as in the child's branch below: a
+                // detent is one notch, a pixel delta is cell heights of finger. One
+                // event per notch — with `signum` even a fraction of a detent — made
+                // a whisper of the touchpad a storm of tabs (2026-11-07).
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / ch,
+                };
+                let n = self.chrome.bar_notches(lines);
+                if n == 0 {
+                    return;
+                }
+                // up (positive) goes to the previous tab, one notch at a time
+                let len = self.session.tabs().len() as i64;
+                let at = (self.session.active() as i64 - i64::from(n)).rem_euclid(len);
+                self.select_tab(at as usize);
                 return;
-            }
-            // up (positive) goes to the previous tab, one notch at a time
-            let len = self.session.tabs().len() as i64;
-            let at = (self.session.active() as i64 - i64::from(n)).rem_euclid(len);
-            self.select_tab(at as usize);
-            return;
+            },
+            WheelSurface::Grid => {},
+            // the menu, the notice and the window padding never scroll the
+            // terminal or reach the child
+            WheelSurface::Ignore => return,
         }
         if self.session.active_tab().term.mouse_mode != 0
             && self.session.active_tab_mut().view_off == 0
@@ -810,6 +845,7 @@ mod tests {
                 Hit::Divider,
                 Hit::Bar,
                 Hit::Sidebar,
+                Hit::Padding,
                 Hit::Grid,
             ] {
                 assert_eq!(
@@ -827,6 +863,7 @@ mod tests {
             Hit::Divider,
             Hit::Bar,
             Hit::Sidebar,
+            Hit::Padding,
             Hit::Grid,
         ] {
             assert_eq!(press_route(hit, LEFT, 3, true, false), Local);
@@ -834,13 +871,14 @@ mod tests {
             // with the child holding a button the escape does not fire
             assert_ne!(press_route(hit, LEFT, 3, true, true), Local);
         }
-        // mode 3, no escape: the chrome keeps the press, the child gets the rest
+        // mode 3, no escape: the child gets only the grid and its scrollbar
         for (hit, left, middle, other) in [
             (Hit::Card(0), Chrome, Chrome, Chrome),
             (Hit::Tab(0), Chrome, Chrome, Chrome),
             (Hit::Divider, Chrome, Chrome, Chrome),
-            (Hit::Sidebar, Chrome, Child, Child),
-            (Hit::Bar, Child, Child, Child),
+            (Hit::Sidebar, Chrome, Chrome, Chrome),
+            (Hit::Bar, Chrome, Chrome, Chrome),
+            (Hit::Padding, Chrome, Chrome, Chrome),
             (Hit::Scrollbar, Child, Child, Child),
             (Hit::Grid, Child, Child, Child),
         ] {
@@ -880,6 +918,7 @@ mod tests {
         assert_eq!(left_press(Hit::Divider), Divider);
         assert_eq!(left_press(Hit::Bar), Background);
         assert_eq!(left_press(Hit::Sidebar), Background);
+        assert_eq!(left_press(Hit::Padding), Background);
         assert_eq!(left_press(Hit::Grid), Select);
         assert_eq!(left_press(Hit::Menu), Select);
         assert_eq!(left_press(Hit::MenuRow(0)), Select);
@@ -890,10 +929,57 @@ mod tests {
         assert_eq!(middle_press(Hit::Divider), Consumed);
         assert_eq!(middle_press(Hit::Sidebar), Paste);
         assert_eq!(middle_press(Hit::Bar), Paste);
+        assert_eq!(middle_press(Hit::Padding), Paste);
         assert_eq!(middle_press(Hit::Scrollbar), Paste);
         assert_eq!(middle_press(Hit::Grid), Paste);
         assert_eq!(middle_press(Hit::Menu), Paste);
         assert_eq!(middle_press(Hit::MenuRow(0)), Paste);
         assert_eq!(middle_press(Hit::Toast), Paste);
+    }
+
+    /// Without a held button, only the grid and its scrollbar can report
+    /// motion to the child; a drag the child started stays captured.
+    #[test]
+    fn only_the_grid_and_a_child_drag_reach_the_child_with_motion() {
+        use crate::chrome::Hit;
+        use crate::mouse::LEFT;
+
+        for hit in [
+            Hit::Sidebar,
+            Hit::Bar,
+            Hit::Padding,
+            Hit::Menu,
+            Hit::MenuRow(0),
+            Hit::Toast,
+            Hit::Card(0),
+            Hit::Tab(0),
+            Hit::Divider,
+        ] {
+            assert!(!motion_reaches_child(hit, None), "{hit:?}");
+            assert!(motion_reaches_child(hit, Some(LEFT)), "{hit:?} captured");
+        }
+        assert!(motion_reaches_child(Hit::Grid, None));
+        assert!(motion_reaches_child(Hit::Scrollbar, None));
+    }
+
+    /// The wheel regions come from the scene's hits, so chrome and padding
+    /// never fall through to the terminal or the child.
+    #[test]
+    fn the_wheel_regions_keep_chrome_out_of_the_child() {
+        use crate::chrome::Hit;
+        use WheelSurface::{Cards, Grid, Ignore, Tabs};
+
+        for hit in [Hit::Card(0), Hit::Sidebar, Hit::Divider] {
+            assert_eq!(wheel_surface(hit), Cards, "{hit:?}");
+        }
+        for hit in [Hit::Tab(0), Hit::Bar] {
+            assert_eq!(wheel_surface(hit), Tabs, "{hit:?}");
+        }
+        for hit in [Hit::Grid, Hit::Scrollbar] {
+            assert_eq!(wheel_surface(hit), Grid, "{hit:?}");
+        }
+        for hit in [Hit::Padding, Hit::Menu, Hit::MenuRow(0), Hit::Toast] {
+            assert_eq!(wheel_surface(hit), Ignore, "{hit:?}");
+        }
     }
 }
