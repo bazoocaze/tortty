@@ -688,10 +688,10 @@ impl App {
     }
 
     /// Opens the context menu the pointer is standing on (`M-V`, `B64`): a card's
-    /// or the sidebar's empty area's on the sidebar, a tab's on the bar, the bar's
-    /// own strip right of the last tab, and the grid's over the screen — which is
-    /// the child's, when the child asked for the mouse (then `Shift` asks for ours,
-    /// and nothing opens without it).
+    /// or the sidebar's empty area's menu on the sidebar, a tab's on the bar, the
+    /// bar's own strip right of the last tab, and the grid's over the screen —
+    /// which is the child's, when the child asked for the mouse (then `Shift` asks
+    /// for ours, and nothing opens without it).
     ///
     /// The geometry is built on demand from the pointer, so it can never go
     /// stale; what is kept is what the menu was opened **on** (the link under the

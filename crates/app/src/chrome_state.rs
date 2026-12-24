@@ -17,8 +17,8 @@ pub(crate) struct MenuState {
     pub(crate) items: Vec<crate::chrome::Item>,
     /// Whether the box hangs from a cell or from the pointer itself.
     pub(crate) anchor: crate::chrome::Anchor,
-    /// The card or tab it acts on (the grid's menu, and the bar's strip, have no
-    /// subject).
+    /// The card or tab it acts on (the grid's menu, the sidebar's empty area and
+    /// the bar's strip have no subject).
     pub(crate) subject: Option<usize>,
     /// The `OSC 8` target under the pointer when it opened, if any.
     pub(crate) link: Option<String>,
