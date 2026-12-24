@@ -3,6 +3,19 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-23 — the sidebar as the fifth context of the menu
+
+- Two decisions: an `Item` list hangs from a container as well as from an item,
+  so the sidebar's empty area opens `SIDEBAR_MENU` (`New workspace` alone) and
+  `Metrics::on_sidebar` is the one column bound; the background of a chrome
+  (`Hit::Bar`/`Hit::Sidebar`) arms no selection. `press_route` is the one owner
+  decision; `Chrome` keeps `Middle` on a card/tab at `mode != 0`. The code caught
+  up with `FEATURES.md` ("the sidebar and the bar are always ours"). Xvfb probes:
+  sidebar menu `items ["New workspace"]`, width `163.76` = `17 * 9.6328`;
+  right click on the sidebar sent `0` bytes, grid cell `29;10` sent
+  `\x1b[<2;30;11M`/`\x1b[<2;30;11m`; sidebar and bar drags left `sel` null,
+  grid drag `[10,20]..[10,25]`.
+
 ## 2026-12-22 — mouse reporting per button, motion and pointer loss (`B103`)
 
 - `B103`: `?1003` motion sent `35` even with a button held; `motion_button` now

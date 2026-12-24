@@ -115,12 +115,14 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   across a resize by its two corners (the reflow does not re-derive the
   rectangle), and with the child asking for the mouse a plain drag is reported
   to it instead: `Shift`+drag takes it back (`B88`) and `Alt`+drag draws the
-  block.
-- Context menu (`M-V`, `B64`): **one menu, four contexts**, chosen by where the
+  block. A press on the bar's strip or on the sidebar's empty area arms no
+  selection: there is no cell under them.
+- Context menu (`M-V`, `B64`): **one menu, five contexts**, chosen by where the
   pointer is — on the grid (**Copy**, **Paste**, **Open link**, **New tab**), on a
   workspace card (**New workspace**, **Rename**, **Move up**, **Move down**,
-  **Close workspace**), on a tab (**New tab**, **Close tab**) and on the bar's
-  empty strip right of the last tab (**New tab** alone). It is chrome from the
+  **Close workspace**), on a tab (**New tab**, **Close tab**), on the bar's
+  empty strip right of the last tab (**New tab** alone) and on the sidebar's
+  empty area (**New workspace** alone). It is chrome from the
   `M-Q` layout: a chip like the search bar's, hanging from the pointer's **cell**
   on the grid (so a row lines up with the text it covers) and from the **pointer**
   on the sidebar and the bar, which are not made of cells, then pulled inside the
@@ -134,7 +136,8 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   light the same row the pointer does.
   **limit:** with the child asking for the mouse the grid's menu is the child's —
   `Shift`+right opens it then; the sidebar and the bar are always ours. The
-  sidebar's free row and the window's margin act on nothing.
+  window's padding around the grid hangs no menu, while the bar's band hangs
+  `New tab` even over the top margin.
 - **Search the selection on the web** (`B102`): a right click with a text
   selection of up to 80 characters adds `Search web` to the grid's menu —
   whitespace runs, selected line breaks included, collapse to one space, and the
@@ -347,7 +350,10 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   way. **limit:** the drag moves the cards, not the tabs inside them; being on a
   card is always a drop and the strip is always a scroll, so the walk up takes
   the first card's top row, and the wheel over the column keeps working with the
-  button held.
+  button held. The wheel walks the card list only in the column up to
+  `card_bottom()`; the last `r` px below the cards
+  (`r = (window_h − 2·pad − bar) mod ch`, 0 when divisible) are the grid's, so
+  the wheel there scrolls the terminal.
 - **The sidebar resizes** (`B101`): a one-cell divider between the cards and the
   grid, a vertical line in the grid's ink pulled 30% towards its background,
   from the bar's line to the last row. The line brightens to 55% and the cursor
