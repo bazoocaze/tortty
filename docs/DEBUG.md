@@ -304,6 +304,12 @@ it goes to [`EXTERNALS.md`](EXTERNALS.md), with the proof.
   bare space). The composed text wins over the named table whenever it differs
   and is printable; a control character (`Backspace` brings `\x08`) is not
   composition.
+- **`CursorLeft` arrives mid-drag**: with a button held, the window system keeps
+  delivering motion and the release outside the window (X11 automatic grab,
+  Windows capture, Wayland implicit grab), yet leaving still raises
+  `CursorLeft`. The app clears hover there and keeps the drag until the button
+  comes up; dropping the press there would cancel tab, workspace, divider and
+  selection drags at the window edge. Focus loss still drops every gesture.
 
 ### wgpu
 

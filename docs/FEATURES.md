@@ -111,6 +111,10 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   padding stay with the app (a drag the child started stays captured until its
   button is released). The scrollbar strip sits on the grid's last column, so
   with `?1000` it is the child's.
+- Drags: a drag started by the app (tab reorder, workspace card, scrollbar,
+  divider, selection) or by the child keeps following motion outside the window
+  while its button is held, and ends on the release there; losing window focus
+  ends every drag and sends the child one release per button it held.
 - Selection: drag with a 3 px threshold, double click for the word (a word ends
   only at whitespace, so a path comes out whole), triple click for the whole
   line — a soft-wrapped line included —, absolute anchor that survives scrolling

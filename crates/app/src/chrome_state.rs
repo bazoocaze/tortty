@@ -612,6 +612,11 @@ impl Chrome {
             .map(|(b, _)| *b)
     }
 
+    /// Whether any button is recorded as held, the child's or ours.
+    pub(crate) fn has_held(&self) -> bool {
+        !self.holds.is_empty()
+    }
+
     /// Whether the child holds any button; an `Ours` press does not block the
     /// local escapes.
     pub(crate) fn has_held_child(&self) -> bool {
@@ -620,8 +625,8 @@ impl Chrome {
             .any(|(_, owner)| *owner == PressOwner::Child)
     }
 
-    /// Drains the child-held buttons in press order for a focus/pointer loss
-    /// release; clears the whole registry, `Ours` included.
+    /// Drains the child-held buttons in press order for a focus-loss release;
+    /// clears the whole registry, `Ours` included.
     pub(crate) fn drain_holds(&mut self) -> Vec<u8> {
         let lost: Vec<u8> = self
             .holds
@@ -1033,7 +1038,7 @@ mod tests {
     }
 
     #[test]
-    fn losing_the_pointer_or_focus_ends_every_drag() {
+    fn pointer_leave_only_clears_hover_and_a_release_ends_every_drag() {
         let mut c = Chrome::new();
         let now = Instant::now();
         c.bar_press = Some((1, 20.0));
@@ -1041,10 +1046,15 @@ mod tests {
         c.card_walk = Some(now);
         c.scroll_drag = true;
         c.divider_drag = true;
+        c.record_press(crate::mouse::LEFT, PressOwner::Ours);
         c.hover = crate::chrome::Hit::Tab(1);
         assert!(c.pointer_left(), "leaving a button asks for the frame");
         assert_eq!(c.hover(), crate::chrome::Hit::Grid, "nothing hovered");
-        assert!(c.release_drags(), "the pointer loss ends every drag");
+        // the pointer leave is not the release: a held button keeps its drag
+        assert!(c.has_held(), "the held button survives the leave");
+        assert!(c.bar_press.is_some());
+        assert!(c.card_press.is_some());
+        assert!(c.release_drags(), "the release ends every drag");
         assert!(c.bar_press.is_none());
         assert!(c.card_press.is_none());
         assert!(c.card_walk.is_none());
@@ -1225,6 +1235,24 @@ mod tests {
         assert!(!c.has_held_child(), "only the Ours press remains");
         assert_eq!(c.release_press(crate::mouse::LEFT), Some(Ours));
         assert_eq!(c.release_press(crate::mouse::LEFT), None);
+    }
+
+    #[test]
+    fn a_held_button_is_tracked_for_any_owner_until_its_release() {
+        use PressOwner::{Child, Ours};
+        let mut c = Chrome::new();
+        assert!(!c.has_held(), "no press yet");
+        c.record_press(crate::mouse::LEFT, Child);
+        assert!(c.has_held());
+        c.record_press(crate::mouse::RIGHT, Ours);
+        assert!(c.has_held());
+        assert_eq!(c.release_press(crate::mouse::LEFT), Some(Child));
+        assert!(c.has_held(), "the Ours press still holds");
+        assert_eq!(c.release_press(crate::mouse::RIGHT), Some(Ours));
+        assert!(!c.has_held());
+        c.record_press(crate::mouse::MIDDLE, Child);
+        assert_eq!(c.drain_holds(), vec![crate::mouse::MIDDLE]);
+        assert!(!c.has_held(), "drain clears the registry");
     }
 
     #[test]

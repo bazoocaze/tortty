@@ -436,9 +436,17 @@ impl App {
             || self.chrome.divider_dragging()
     }
 
-    /// Ends every pointer gesture after focus or pointer loss: reports one
-    /// release for each button the child holds (when reporting is on), then
-    /// clears the press registry, chrome drags and the local selection drag.
+    /// Whether a button is held or a local gesture is in progress: the window
+    /// system still delivers motion and release outside the window until the
+    /// button comes up, so a pointer leave must not drop the drag.
+    pub(super) fn pointer_held(&self) -> bool {
+        self.chrome.has_held() || self.local_gesture_active()
+    }
+
+    /// Ends every pointer gesture on focus loss (or a pointer leave with no
+    /// button held): reports one release for each button the child holds (when
+    /// reporting is on), then clears the press registry, chrome drags and the
+    /// local selection drag.
     pub(super) fn drop_pointer_state(&mut self) {
         let lost = self.chrome.drain_holds();
         let reporting = self
@@ -736,7 +744,7 @@ impl App {
     }
 
     /// Release of a local selection: ends the drag and copies the span, unless
-    /// the drag was already ended by a focus/pointer loss.
+    /// focus loss already ended it.
     fn select_released(&mut self) {
         // releasing on the bar ends the reorder drag (I10), and on the sidebar
         // the workspace one (`B49`)

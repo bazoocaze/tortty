@@ -3,6 +3,17 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-23 — a held drag follows the pointer outside the window
+
+- `CursorLeft` dropped every press, chrome drag and selection, so entering the
+  title-bar mid-drag ended it. X11's automatic grab still delivers motion and
+  release outside (measured with `xev` on Xvfb): `App::pointer_held` keeps the
+  gesture while any button is held, `Chrome::has_held` covers both owners, and
+  `CursorLeft` only clears hover. Focus loss still calls `drop_pointer_state`.
+  Xvfb probe: dragging the first tab above the window and across it outside
+  reorders it, releasing above leaves no drag state, and a grid selection dragged
+  past the right edge survives the leave.
+
 ## 2026-12-23 — the child hears the mouse only over the grid
 
 - The empty tab bar, sidebar, padding, menu and notice leaked presses, wheel and

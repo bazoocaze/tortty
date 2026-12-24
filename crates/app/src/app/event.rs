@@ -214,10 +214,15 @@ impl ApplicationHandler<UserEvent> for App {
                 self.on_cursor_moved(position.x, position.y);
             },
             WindowEvent::CursorLeft { .. } => {
-                // nothing is hovered with the pointer gone, and a drag whose
-                // release lands outside would run on under a still pointer
+                // hover has no meaning with the pointer gone, but a held button
+                // keeps its drag: the window system still delivers motion and
+                // release outside; only a leave with no gesture drops state
                 let frame = self.chrome.pointer_left();
-                self.drop_pointer_state();
+                if self.pointer_held() {
+                    self.update_divider_cursor();
+                } else {
+                    self.drop_pointer_state();
+                }
                 if frame {
                     self.ask_frame();
                 }
