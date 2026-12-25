@@ -3,6 +3,17 @@
 Concise history of past activities, newest first. A maximum of 125 words per
 activity, title included, counted as whitespace-separated tokens.
 
+## 2026-12-24 — the tab cwd is cached and sampled out of the frame
+
+- `Tab` keeps `cwd_known`/`cwd_sampled`: `Tab::cwd()` reads only the cache, and
+  `cwd_tick` asks `/proc` for the visible tabs (front workspace plus the active
+  tab of each workspace) every 500 ms and immediately on tab/workspace switch or
+  focus. The frame, the hit-test and the inheritance read the cache, and
+  `Session::layout` samples every tab then falls back to it; a failed sample
+  keeps the last known directory instead of `null`, and `restore_cwd` keeps the
+  `is_dir` filter. Measured on 29 tabs/10 workspaces streaming: `/proc` calls
+  1660/s (38.8/frame) before, 52/s (1.06/frame) after; strace 520/520.
+
 ## 2026-12-23 — a held drag follows the pointer outside the window
 
 - `CursorLeft` dropped every press, chrome drag and selection, so entering the

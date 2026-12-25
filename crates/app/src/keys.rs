@@ -14,6 +14,31 @@ use std::fmt::Write as _;
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
+/// Digit of the **physical** key (0..=9), ignoring layout and Shift.
+///
+/// `Ctrl+Shift+1` arrives as `!` and on ABNT2 each digit shifts to something
+/// else (`2` → `@`, `6` → `¨`); translating the physical code gives the digit
+/// in any layout (I16).
+#[must_use]
+pub(crate) fn digit_of(event: &winit::event::KeyEvent) -> Option<usize> {
+    let PhysicalKey::Code(code) = event.physical_key else {
+        return None;
+    };
+    Some(match code {
+        KeyCode::Digit0 => 0,
+        KeyCode::Digit1 => 1,
+        KeyCode::Digit2 => 2,
+        KeyCode::Digit3 => 3,
+        KeyCode::Digit4 => 4,
+        KeyCode::Digit5 => 5,
+        KeyCode::Digit6 => 6,
+        KeyCode::Digit7 => 7,
+        KeyCode::Digit8 => 8,
+        KeyCode::Digit9 => 9,
+        _ => return None,
+    })
+}
+
 /// 1 + shift(1) + alt(2) + ctrl(4) — the xterm modifier parameter.
 fn mod_param(ctrl: bool, alt: bool, shift: bool) -> u8 {
     1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl)

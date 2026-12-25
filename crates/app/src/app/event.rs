@@ -20,6 +20,19 @@ use crate::view::Severity;
 
 use super::{debug_read_only, notice_config, App, UserEvent, BLINK_MS};
 
+impl App {
+    /// `TASK-12`: samples the cwd cache of the visible tabs (front workspace's
+    /// tabs plus the active tab of every parked workspace). Only a changed
+    /// title asks for a frame; answers the next wake deadline.
+    fn cwd_tick(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
+        if self.session.sample_visible_cwd(false) {
+            self.sync_title();
+            self.ask_frame();
+        }
+        self.session.next_cwd_due(now)
+    }
+}
+
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -252,6 +265,10 @@ impl ApplicationHandler<UserEvent> for App {
                 // notification arrived — otherwise it would be gone before they
                 // looked
                 if focused {
+                    // the window came back: the visible tabs ask `/proc` now so
+                    // a `cd` done while we were away is on the label
+                    self.session.sample_visible_cwd(true);
+                    self.sync_title();
                     let now = std::time::Instant::now();
                     let active = self.session.active_tab_mut();
                     if active.mark == Mark::UntilVisit {
@@ -359,15 +376,18 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(t) = self.anim_tick(now) {
             when = when.min(t);
         }
+        // `TASK-12`: the visible tabs ask `/proc` for their cwd at a low rate;
+        // a changed title asks for one frame, an unchanged tick draws nothing
+        if let Some(t) = self.cwd_tick(now) {
+            when = when.min(t);
+        }
 
-        event_loop.set_control_flow(ControlFlow::WaitUntil(when));
         // the mark's echo dying (I13): wake up when the first label goes dark,
         // redraw once to remove it, and re-arm for the next one
         if let Some(q) = self.tick_marks() {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(
-                q.min(std::time::Instant::now() + Duration::from_millis(250)),
-            ));
+            when = when.min(q);
         }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(when));
 
         // a tab whose shell died closes by itself; the last one closes the
         // workspace, and only the last workspace closes the app (I20). Here was

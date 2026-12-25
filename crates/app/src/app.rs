@@ -28,8 +28,8 @@ use crate::prof;
 use crate::pty::Pty;
 use crate::search_mode::SearchMode;
 use crate::session::{
-    drop_legacy_default, restore_order, ws_above, ws_below, CloseOut, DrainOut, Mark, Session, Tab,
-    WorkspaceOut,
+    drop_legacy_default, restore_cwd, restore_order, ws_above, ws_below, CloseOut, DrainOut, Mark,
+    Session, Tab, WorkspaceOut,
 };
 use crate::{render::Renderer, view::Severity};
 
@@ -38,30 +38,6 @@ mod mode;
 mod pointer;
 
 use self::mode::{Mode, Modes};
-
-/// Digit of the **physical** key (0..=9), ignoring layout and Shift.
-///
-/// `Ctrl+Shift+1` arrives as `!` and on ABNT2 each digit shifts to something
-/// else (`2` → `@`, `6` → `¨`); translating the physical code gives the digit
-/// in any layout (I16).
-fn digit_of(event: &winit::event::KeyEvent) -> Option<usize> {
-    let PhysicalKey::Code(code) = event.physical_key else {
-        return None;
-    };
-    Some(match code {
-        KeyCode::Digit0 => 0,
-        KeyCode::Digit1 => 1,
-        KeyCode::Digit2 => 2,
-        KeyCode::Digit3 => 3,
-        KeyCode::Digit4 => 4,
-        KeyCode::Digit5 => 5,
-        KeyCode::Digit6 => 6,
-        KeyCode::Digit7 => 7,
-        KeyCode::Digit8 => 8,
-        KeyCode::Digit9 => 9,
-        _ => return None,
-    })
-}
 
 pub enum UserEvent {
     /// Wakes the loop (new data on the pty channel).
@@ -2537,6 +2513,11 @@ impl App {
                 if let Some(t) = self.session.tab_mut(i) {
                     t.pty = Some(p);
                     t.rx = Some(rx);
+                    // the first frame has the title of the directory the child
+                    // was born in; the cache is filled before the first sample
+                    if let Some(dir) = cwd {
+                        t.seed_cwd(dir);
+                    }
                 }
             },
             Err(e) => {
@@ -2560,7 +2541,7 @@ impl App {
             let t = self.session.active_tab();
             (t.term.cols, t.term.rows)
         };
-        let cwd = self.session.active_tab().cwd();
+        let cwd = self.session.inherit_cwd();
         let mut tab = Tab::new(cols, rows);
         tab.term.scrollback_limit = self.opts.scrollback;
         tab.term.theme = self.session.active_tab().term.theme.clone();
@@ -2796,10 +2777,7 @@ impl App {
                     self.session.restore_push_tab(cols, rows, scrollback);
                 }
                 // a path that is gone falls back to the default directory
-                let dir = cwd
-                    .as_ref()
-                    .map(std::path::PathBuf::from)
-                    .filter(|p| p.is_dir());
+                let dir = restore_cwd(cwd.as_deref());
                 self.replay_snapshot(j, k);
                 self.spawn_tab(k, cols, rows, wake.clone(), dir.as_deref(), None);
             }
@@ -2861,7 +2839,7 @@ impl App {
             self.session.active_tab().term.cols,
             self.session.active_tab().term.rows,
         );
-        let cwd = self.session.active_tab().cwd();
+        let cwd = self.session.inherit_cwd();
         let mut tab = Tab::new(cols, rows);
         tab.term.scrollback_limit = self.opts.scrollback;
         self.session.open_workspace(tab);
@@ -2915,6 +2893,9 @@ impl App {
             let s = w.inner_size();
             self.apply_size(s.width, s.height);
         }
+        // newly visible tabs are sampled now, not at the next tick, so the
+        // hit-test below reads the labels the next frame draws
+        self.session.sample_visible_cwd(true);
         // `B101`: the chrome moved under a still pointer — the sidebar may be
         // gone from under it — so the drags end here, the hover is re-answered,
         // and the arrow goes with it
@@ -3087,6 +3068,9 @@ impl App {
         self.close_search();
         self.copy_exit();
         self.session.select_tab(i);
+        // switching asks `/proc` now so a `cd` done a moment ago shows before
+        // the next tick
+        self.session.sample_active_cwd();
         self.sync_title();
         if let Some(w) = self.window.as_ref() {
             w.request_redraw();
@@ -3302,7 +3286,7 @@ impl<'a> KeyIn<'a> {
             named,
             character,
             text: ev.text.as_deref(),
-            digit: digit_of(ev),
+            digit: keys::digit_of(ev),
             keycap: platform::keycap(ev),
             physical: glyph_of(ev.physical_key),
             mods: ModifiersState::empty(), // the caller sets `self.mods`

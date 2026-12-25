@@ -336,11 +336,15 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
 ## Window
 
 - Tabs: own pty and term, new tab inherits the cwd of the deepest descendant
-  (else the shell's `OSC 7` when `/proc` has no answer), close with Ctrl+Shift+W
-  or middle click, a dead shell closes itself, drag to reorder (half of the
-  label is the threshold, and the tab stays where the hand left it), wheel
-  cycles one tab per detent (the touchpad's travel accumulates, as in the
-  child's wheel).
+  (else the shell's `OSC 7` when `/proc` has no answer) taken from the cwd cache:
+  the visible tabs (all of the front workspace and the active tab of each parked
+  workspace) sample `/proc` every 500 ms, and the tab in front or the visible set
+  is sampled immediately on tab/workspace switch or window focus; the frame and
+  the hit-test only read the cache, and the session save falls back to the last
+  known cwd when the sample fails; close with Ctrl+Shift+W or middle click, a
+  dead shell closes itself, drag to reorder (half of the label is the threshold,
+  and the tab stays where the hand left it), wheel cycles one tab per detent
+  (the touchpad's travel accumulates, as in the child's wheel).
 - Workspaces: a set of tabs, sidebar cards (hidden when there is only one),
   inline rename, stable numbering; closing the one in front (Super+Q) leaves
   selected the workspace that took its place — the next, or the previous when it
@@ -371,10 +375,10 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   and 40 columns for the grid while the window has them — and every tab's pty
   follows the new grid. The width lives in `window.json` with the window state
   and is fitted again on reload.
-- Title: OSC 0/2 as it arrives, else the cwd — `~` when the shell is at the home
-  directory, `/` at the root, the last component anywhere else — else `tortty`;
-  the window title mirrors the active tab. **limit:** an app that sets a title
-  without pushing it (`CSI 22/23 t`) keeps the tab on it after leaving
+- Title: OSC 0/2 as it arrives, else the cached cwd — `~` when the shell is at
+  the home directory, `/` at the root, the last component anywhere else — else
+  `tortty`; the window title mirrors the active tab. **limit:** an app that sets
+  a title without pushing it (`CSI 22/23 t`) keeps the tab on it after leaving
   ([`EXTERNALS.md`](EXTERNALS.md)).
 - Window name: `tortty` in both dialects — `WM_CLASS` on X11 and the `app_id` on
   Wayland — set explicitly, so a renamed binary still groups in the dock under

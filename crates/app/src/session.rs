@@ -240,6 +240,12 @@ pub(crate) struct Tab {
     pub(crate) mark: Mark,
     /// Title requested by OSC 0/2 (empty = derive from the cwd).
     pub(crate) osc_title: String,
+    /// Last directory known for this tab: filled by the sampling tick (and by
+    /// the spawn dir), never read from `/proc` on the frame path.
+    cwd_known: Option<std::path::PathBuf>,
+    /// When `/proc` was last asked (success or failure): the interval counts
+    /// from here so a dead child is not retried on every tick.
+    cwd_sampled: Option<std::time::Instant>,
     /// Temp file this tab reads (a viewer tab, `B81`): it dies with the tab —
     /// the pager may keep reading while the tab lives, and nothing owes a file
     /// to `/tmp` after that.
@@ -269,6 +275,8 @@ impl Tab {
             notifs_seen: 0,
             anim_due: std::collections::HashMap::new(),
             osc_title: String::new(),
+            cwd_known: None,
+            cwd_sampled: None,
             temp: None,
             mark: Mark::None,
         }
@@ -373,18 +381,69 @@ impl Tab {
         }
     }
 
-    /// `basename` of the child process cwd (`/proc/<pid>/cwd`) — `~` at home and
-    /// `/` at the root; nothing without a directory.
+    /// `basename` of the cached cwd — `~` at home and `/` at the root;
+    /// nothing without a directory.
     fn cwd_name(&self) -> Option<String> {
         let cwd = self.cwd()?;
-        dir_title(&cwd, platform::home().as_deref())
+        dir_title(cwd, platform::home().as_deref())
     }
 
     /// cwd of what is running **in front** of the pty: the shell may have
     /// launched `vim`/`mc`, and their cwd is what the next tab should inherit
     /// (the last descendant of the shell is the one in front).
-    pub(crate) fn cwd(&self) -> Option<std::path::PathBuf> {
-        tab_cwd(self.pty.as_ref(), self.term.cwd.as_deref())
+    ///
+    /// Reads the cache only: the frame, the hit-test and the window title never
+    /// touch `/proc`; `Session::layout` samples each tab before reading it.
+    pub(crate) fn cwd(&self) -> Option<&std::path::Path> {
+        self.cwd_known.as_deref()
+    }
+
+    /// Asks `/proc` once (with the `OSC 7` fallback) and stores a hit in the
+    /// cache; a miss returns the last known path and never clears it. The
+    /// attempt is stamped on both outcomes so a dead child is retried at the
+    /// sampling interval, not on every tick.
+    pub(crate) fn sample_cwd(&mut self) -> Option<std::path::PathBuf> {
+        self.cwd_sampled = Some(std::time::Instant::now());
+        match tab_cwd(self.pty.as_ref(), self.term.cwd.as_deref()) {
+            Some(p) => {
+                self.cwd_known = Some(p.clone());
+                Some(p)
+            },
+            None => self.cwd_known.clone(),
+        }
+    }
+
+    /// Samples only when the last attempt is older than `interval`: the
+    /// inheritance paths (`new_tab`/`new_workspace`) use this instead of an
+    /// unconditional `/proc` read.
+    pub(crate) fn sample_if_stale(
+        &mut self,
+        now: std::time::Instant,
+        interval: Duration,
+    ) -> Option<std::path::PathBuf> {
+        let stale = match self.cwd_sampled {
+            Some(at) => now.saturating_duration_since(at) >= interval,
+            None => true,
+        };
+        if stale {
+            self.sample_cwd()
+        } else {
+            self.cwd_known.clone()
+        }
+    }
+
+    /// Seeds the cache with the directory the child was spawned in, so the
+    /// first frame already has a title before the first sample.
+    pub(crate) fn seed_cwd(&mut self, dir: &std::path::Path) {
+        self.cwd_known = Some(dir.to_path_buf());
+        self.cwd_sampled = Some(std::time::Instant::now());
+    }
+
+    /// One forced sample; answers whether the title the bar draws changed.
+    fn resample_cwd(&mut self) -> bool {
+        let before = self.title();
+        self.sample_cwd();
+        self.title() != before
     }
 }
 
@@ -415,6 +474,16 @@ fn prefer_cwd(
     let path = std::path::PathBuf::from(from_osc?);
     path.is_dir().then_some(path)
 }
+
+/// A directory saved in the layout that still exists: a path that is gone is
+/// not a cwd, so the tab opens on the default directory like a new one.
+pub(crate) fn restore_cwd(cwd: Option<&str>) -> Option<std::path::PathBuf> {
+    cwd.map(std::path::PathBuf::from).filter(|p| p.is_dir())
+}
+
+/// How often the visible tabs ask `/proc` for their cwd. The frame path never
+/// does; the label and the hit-test read the cache.
+pub(crate) const CWD_SAMPLE: Duration = Duration::from_millis(500);
 
 /// The title a directory earns: `~` at home — the username says nothing about
 /// where you are — `/` at the root, and the last component anywhere else. The home
@@ -715,6 +784,67 @@ impl Session {
 
     pub(crate) fn iter_all(&self) -> impl Iterator<Item = &Tab> + '_ {
         self.workspaces().flat_map(|w| w.tabs.iter())
+    }
+
+    /// Tabs the user can see: every tab of the front workspace plus the active
+    /// tab of each parked workspace (the bar, the cards and the window title
+    /// draw exactly these).
+    fn visible_tabs(&self) -> impl Iterator<Item = &Tab> + '_ {
+        self.tabs
+            .iter()
+            .chain(self.parked.iter().filter_map(|w| w.tabs.get(w.active)))
+    }
+
+    fn visible_tabs_mut(&mut self) -> impl Iterator<Item = &mut Tab> + '_ {
+        self.tabs
+            .iter_mut()
+            .chain(self.parked.iter_mut().filter_map(|w| {
+                let active = w.active;
+                w.tabs.get_mut(active)
+            }))
+    }
+
+    /// Samples the visible set (forced or when stale) and answers whether any
+    /// title changed, so the caller draws only when it did.
+    pub(crate) fn sample_visible_cwd(&mut self, force: bool) -> bool {
+        let now = std::time::Instant::now();
+        let mut changed = false;
+        for t in self.visible_tabs_mut() {
+            let stale = match t.cwd_sampled {
+                Some(at) => now.saturating_duration_since(at) >= CWD_SAMPLE,
+                None => true,
+            };
+            if force || stale {
+                changed |= t.resample_cwd();
+            }
+        }
+        changed
+    }
+
+    /// One forced sample of the tab in front: switching tab asks `/proc` now
+    /// instead of waiting for the tick.
+    pub(crate) fn sample_active_cwd(&mut self) {
+        if let Some(t) = self.try_active_tab_mut() {
+            t.resample_cwd();
+        }
+    }
+
+    /// The cwd a new tab/workspace inherits: the active tab's cache, sampled
+    /// once when stale instead of an unconditional `/proc` read.
+    pub(crate) fn inherit_cwd(&mut self) -> Option<std::path::PathBuf> {
+        self.active_tab_mut()
+            .sample_if_stale(std::time::Instant::now(), CWD_SAMPLE)
+    }
+
+    /// Next instant a visible tab is due for a sample, for the event loop's
+    /// `WaitUntil`.
+    pub(crate) fn next_cwd_due(&self, now: std::time::Instant) -> Option<std::time::Instant> {
+        self.visible_tabs()
+            .map(|t| match t.cwd_sampled {
+                Some(at) => at + CWD_SAMPLE,
+                None => now,
+            })
+            .min()
     }
 
     fn visit_active(&mut self) {
@@ -1154,8 +1284,18 @@ impl Session {
         out
     }
 
-    pub(crate) fn layout(&self) -> crate::state::Layout {
+    pub(crate) fn layout(&mut self) -> crate::state::Layout {
         use crate::state::{Layout, WorkspaceMemory};
+        // Every tab is asked once before the children go away (`B51`): a dead
+        // shell falls back to the last cwd the cache knew instead of null.
+        for t in &mut self.tabs {
+            t.sample_cwd();
+        }
+        for w in &mut self.parked {
+            for t in &mut w.tabs {
+                t.sample_cwd();
+            }
+        }
         let memory = |name: &str, tabs: &[Tab]| WorkspaceMemory {
             name: name.to_string(),
             cwds: tabs
@@ -2360,5 +2500,94 @@ mod tests {
         assert_eq!(layout.ws, 1);
         assert_eq!(layout.tab, 1);
         assert_eq!(s.snapshots().len(), 5);
+    }
+
+    #[test]
+    fn a_failed_sample_keeps_the_last_known_cwd() {
+        let mut t = Tab::new(10, 4);
+        let dir = std::env::temp_dir();
+        t.cwd_known = Some(dir.clone());
+        // no pty and no OSC 7: the sample fails, the cache survives
+        assert_eq!(t.sample_cwd(), Some(dir.clone()));
+        assert_eq!(t.cwd(), Some(dir.as_path()));
+        assert!(t.cwd_sampled.is_some(), "a failed attempt is stamped");
+    }
+
+    #[test]
+    fn a_successful_sample_replaces_the_cached_cwd() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        let dir = std::env::temp_dir();
+        let pty = Pty::spawn(
+            Some("exec sleep 30"),
+            None,
+            Some(dir.as_path()),
+            80,
+            24,
+            (8.0, 16.0),
+            tx,
+            wake,
+        )
+        .expect("a pty with a child in it");
+        let mut t = Tab::new(80, 24);
+        t.pty = Some(pty);
+        t.cwd_known = Some(std::path::PathBuf::from("/nonexistent-old"));
+        let sampled = t.sample_cwd();
+        // the child leaves with the test, even if an assertion below fails
+        if let Some(mut p) = t.pty.take() {
+            p.hangup();
+        }
+        assert_eq!(sampled, Some(dir.clone()));
+        assert_eq!(t.cwd(), Some(dir.as_path()));
+    }
+
+    #[test]
+    fn the_layout_keeps_the_cached_cwd_when_the_sample_fails() {
+        let mut s = Session::new(Tab::new(10, 4));
+        let dir = std::env::temp_dir();
+        let as_string = Some(dir.display().to_string());
+        // both tabs are dead (no pty): the sample fails and the layout falls
+        // back to the last cwd the cache knew, instead of null
+        s.tabs[0].cwd_known = Some(dir.clone());
+        s.parked = vec![workspace("parked")];
+        s.parked[0].tabs[0].cwd_known = Some(dir.clone());
+        let layout = s.layout();
+        assert_eq!(layout.workspaces[0].cwds, vec![as_string.clone()]);
+        assert_eq!(layout.workspaces[1].cwds, vec![as_string]);
+    }
+
+    #[test]
+    fn a_saved_cwd_that_is_no_longer_a_directory_is_dropped_at_restore() {
+        let dir = std::env::temp_dir();
+        assert_eq!(
+            restore_cwd(Some(dir.to_str().expect("temp dir is UTF-8"))),
+            Some(dir)
+        );
+        assert_eq!(restore_cwd(Some("/nope/nope/nope")), None);
+        assert_eq!(restore_cwd(None), None);
+    }
+
+    #[test]
+    fn only_the_visible_tabs_are_sampled() {
+        let mut s = Session::new(Tab::new(10, 4));
+        s.tabs.push(Tab::new(10, 4));
+        s.parked = vec![workspace("parked")];
+        s.parked[0].tabs.push(Tab::new(10, 4));
+        assert!(
+            !s.sample_visible_cwd(true),
+            "no title changed without a cwd"
+        );
+        assert!(
+            s.tabs.iter().all(|t| t.cwd_sampled.is_some()),
+            "every tab of the front workspace is sampled"
+        );
+        assert!(
+            s.parked[0].tabs[0].cwd_sampled.is_some(),
+            "the active tab of the parked workspace is sampled"
+        );
+        assert!(
+            s.parked[0].tabs[1].cwd_sampled.is_none(),
+            "the parked workspace's inactive tab is not sampled"
+        );
     }
 }

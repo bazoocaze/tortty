@@ -38,7 +38,7 @@ probe wants a clean start.
 | `--font-family`, `--font-size PT`, `--dpi N` | font in points; `--dpi` is `Xft.dpi` |
 | `--scrollback N` | cap on history lines |
 | `--no-vsync` | draws as fast as possible (measure throughput) |
-| `--prof` | turns on the `draw`/`parse`/`pty` counters (queried by `prof`) |
+| `--prof` | turns on the `draw`/`parse`/`pty`/`proc` counters (queried by `prof`) |
 | `--debug-socket PATH\|auto` | JSON introspection socket (`auto` = `$XDG_RUNTIME_DIR/tortty-<pid>.sock`) |
 | `--debug-log FILE` | the event log — one line per event, four columns ([`The event log`](#the-event-log)) |
 | `WGPU_BACKEND=gl\|vulkan` | forces the `wgpu` backend (escape valve for a problematic GPU) |
@@ -257,7 +257,7 @@ drawn), `errors` |
 | `drop` | `path` (string) | `ok` — the same as dropping that file on the window, quoted and written into the child (the XDND event is a one-line arm over this) |
 | `keys` | `data` (spec like `ctrl+shift+t`, `f5`, `alt+left`) | `keys: [n]` bytes written to the pty |
 | `resize` | `cols`, `rows` | `requested` (the grid **asked for**; check it in `state`) |
-| `prof` | `on` (bool, optional) | counters: `draw_ms_call`, `draw_calls`, `parse_*`, `pty_*` |
+| `prof` | `on` (bool, optional) | counters: `draw_ms_call`, `draw_calls`, `parse_*`, `pty_*`, `proc_calls` (one `/proc` file access: `children` read or `cwd` readlink, attempts included) |
 | `osc` | `tab` (optional, default the active one) | the last 8 OSC the parser saw, newest to oldest: `hex`, `text` (lossy), `truncated`, `title` (the resulting one). It is the probe for "why is the tab title full of garbage" |
 | `notifications` | — | every tab's notification list, newest first, with the workspace and tab it belongs to: `source` (`BEL`, `OSC 9`, `OSC 777`, `OSC 99`, `OSC 9;4`, `OSC 7501`), `id`, `title`, `body`, `shade`, `text` (the one line a surface with one line uses) and `alert` (the tab is marked). It is the list as text: the list itself has no screen of its own |
 | `sel` | — | `text` (what `Ctrl+Shift+C` would copy) and `block` (the selection is a rectangle, `B5`) |

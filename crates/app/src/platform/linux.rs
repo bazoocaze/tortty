@@ -14,6 +14,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::prof;
+
 // ---------------------------------------------------------------- paths
 
 /// `$HOME`. The one place the app asks for it (the `~` of the kitty protocol).
@@ -291,10 +293,10 @@ pub fn child_cwd(pid: u32) -> Option<PathBuf> {
     // between being listed and being read (`/proc` is live, and anything can be
     // spawning shells meanwhile), and the shell's own cwd is still a better
     // answer than "I do not know".
-    self::chain(pid)
-        .iter()
-        .rev()
-        .find_map(|p| std::fs::read_link(format!("/proc/{p}/cwd")).ok())
+    self::chain(pid).iter().rev().find_map(|p| {
+        prof::add_proc();
+        std::fs::read_link(format!("/proc/{p}/cwd")).ok()
+    })
 }
 
 /// The pid and its descendants, up to eight levels: the shell spawns `mc`, which
@@ -303,6 +305,7 @@ fn chain(pid: u32) -> Vec<u32> {
     let mut pids = vec![pid];
     for _ in 0..8 {
         let cur = *pids.last().expect("the chain starts with the pid");
+        prof::add_proc();
         let Ok(txt) = std::fs::read_to_string(format!("/proc/{cur}/task/{cur}/children")) else {
             break;
         };

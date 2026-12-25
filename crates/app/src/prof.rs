@@ -19,6 +19,10 @@ pub static WRITE_CALLS: AtomicU64 = AtomicU64::new(0);
 pub static WRITE_BYTES: AtomicU64 = AtomicU64::new(0);
 /// Writes that came back without accepting everything (`EAGAIN`/short) and were repeated.
 pub static EAGAIN: AtomicU64 = AtomicU64::new(0);
+/// One `/proc` file access: a `read_to_string` of `children` or a `read_link`
+/// of `cwd`. The unit is one syscall attempt, failed attempts included, so
+/// the number is comparable with a `strace` count of those two paths.
+pub static PROC_CALLS: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
 pub fn enabled() -> bool {
@@ -55,6 +59,16 @@ pub fn add_eagain() {
 }
 
 #[inline]
+pub fn add_proc() {
+    PROC_CALLS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// `/proc` file accesses since the last reset.
+pub fn proc_calls() -> u64 {
+    PROC_CALLS.load(Ordering::Relaxed)
+}
+
+#[inline]
 pub fn add_pty(ns: u64, bytes: usize) {
     PTY_NS.fetch_add(ns, Ordering::Relaxed);
     PTY_READS.fetch_add(1, Ordering::Relaxed);
@@ -79,7 +93,7 @@ pub fn summary() -> String {
     let pn = PARSE_NS.load(Ordering::Relaxed);
     let rn = PTY_NS.load(Ordering::Relaxed);
     format!(
-        "draw {}x {:.2}ms/call ({:.0}ms) | parse {}x {:.2}ms/call ({:.0}ms, {:.1} MB) | pty {}x {:.2}ms/call ({:.0}ms, {:.1} MB)",
+        "draw {}x {:.2}ms/call ({:.0}ms) | parse {}x {:.2}ms/call ({:.0}ms, {:.1} MB) | pty {}x {:.2}ms/call ({:.0}ms, {:.1} MB) | proc {}",
         dc,
         ms(dn, dc),
         dn as f64 / 1e6,
@@ -91,6 +105,7 @@ pub fn summary() -> String {
         ms(rn, rc),
         rn as f64 / 1e6,
         PTY_BYTES.load(Ordering::Relaxed) as f64 / 1e6,
+        proc_calls(),
     )
 }
 
@@ -105,6 +120,7 @@ pub fn reset() {
         &PTY_NS,
         &PTY_READS,
         &PTY_BYTES,
+        &PROC_CALLS,
     ] {
         c.store(0, Ordering::Relaxed);
     }
@@ -128,6 +144,7 @@ pub fn fields() -> serde_json::Value {
         "writes": WRITE_CALLS.load(Ordering::Relaxed),
         "write_kb": WRITE_BYTES.load(Ordering::Relaxed) as f64 / 1e3,
         "eagain": EAGAIN.load(Ordering::Relaxed),
+        "proc_calls": proc_calls(),
         "text": summary(),
     })
 }
