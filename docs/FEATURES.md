@@ -547,7 +547,7 @@ Numbers are [`BENCHMARKS.md`](BENCHMARKS.md); configuration keys are
   alone in a viewer tab (`B79`) — the range runs from the last `C` to the `D`
   that follows it (or to the last line alive, while the command still runs),
   and stops before the next prompt. **limit:** the command in the tab label
-  and the redraw are still `B39`, and no shell ships a script that emits the
+  is still `B39`, and no shell ships a script that emits the
   marks (the snippet is the reader's).
 - Shortcuts are a **table** (`map`/`unmap` in the config, `M-H`): `map
   ctrl+shift+y new_tab` re-binds, `unmap ctrl+shift+w` frees the chord so the
